@@ -25,9 +25,13 @@ class OpCase:
 
 
 FAST_CASES = [
+    OpCase("fixed_single_token", 2, 1, 4, 4, varlen=False, use_h0=False, seed=10),
+    OpCase("fixed_exact_chunk", 2, 64, 4, 4, varlen=False, use_h0=False, seed=15),
     OpCase("fixed_tail", 2, 97, 4, 4, varlen=False, use_h0=False, seed=11),
     OpCase("fixed_h0", 1, 128, 4, 4, varlen=False, use_h0=True, seed=12),
     OpCase("grouped_heads", 1, 129, 2, 4, varlen=False, use_h0=True, seed=13),
+    OpCase("random_varlen_pack", 3, 96, 4, 4, varlen=True, use_h0=True, seed=16),
+    OpCase("varlen_exact_no_h0", 1, 128, 4, 4, varlen=True, use_h0=False, cu_seqlens=(0, 64, 128), seed=17),
     OpCase("varlen_tail", 1, 193, 4, 4, varlen=True, use_h0=True, cu_seqlens=(0, 1, 64, 97, 193), seed=14),
 ]
 
