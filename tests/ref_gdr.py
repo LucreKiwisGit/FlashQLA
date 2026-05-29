@@ -41,31 +41,41 @@ def torch_cumsum(
 
 def torch_kkt_fwd(
     k: torch.Tensor,  # [B, T, Hk, K]
-    g: torch.Tensor,  # [B, T, Hv]
+    g: torch.Tensor | None,  # [B, T, Hv]
     beta: torch.Tensor,  # [B, T, Hv]
     cu_seqlens: torch.Tensor = None,
     chunk_size: int = 64,
 ):
     if cu_seqlens is not None:
         k = unpack(k, cu_seqlens)
-        g = unpack(g, cu_seqlens)
+        if g is not None:
+            g = unpack(g, cu_seqlens)
         beta = unpack(beta, cu_seqlens)
 
     batch_size, num_tokens, num_k_heads, head_dim = k.shape
-    num_v_heads = g.shape[-1]
+    num_v_heads = beta.shape[-1]
 
     if num_k_heads != num_v_heads:
         k = k.repeat_interleave(num_v_heads // num_k_heads, dim=2)
 
     k = pad_and_reshape(k, dim=1, chunk_size=chunk_size)  # [B, N, C, H, K]
-    g = pad_and_reshape(g, dim=1, chunk_size=chunk_size)  # [B, N, C, H]
+    if g is not None:
+        g = pad_and_reshape(g, dim=1, chunk_size=chunk_size)  # [B, N, C, H]
     beta = pad_and_reshape(beta, dim=1, chunk_size=chunk_size)  # [B, N, C, H]
 
     mask = torch.triu(
         torch.ones(chunk_size, chunk_size, dtype=torch.bool, device=k.device)
     )
-    decay_mask = torch.exp(g[:, :, :, None, :] - g[:, :, None, :, :])
-    decay_mask = decay_mask.masked_fill(mask[None, None, :, :, None], 0.0)
+    if g is None:
+        decay_mask = torch.ones(
+            (*k.shape[:3], chunk_size, num_v_heads),
+            dtype=torch.float32,
+            device=k.device,
+        )
+        decay_mask = decay_mask.masked_fill(mask[None, None, :, :, None], 0.0)
+    else:
+        decay_mask = torch.exp(g[:, :, :, None, :] - g[:, :, None, :, :])
+        decay_mask = decay_mask.masked_fill(mask[None, None, :, :, None], 0.0)
     # decay_mask = torch.where(mask[None, None, :, :, None], decay_mask, 0.0)
     attn = torch.einsum(
         "bnchk, bndhk -> bnchd", k * beta.unsqueeze(-1), k
