@@ -102,9 +102,18 @@ def make_inputs(
                 1, case.num_tokens, (case.batch_size,), device=device, dtype=torch.int32
             )
             cu_seqlens = torch.nn.functional.pad(torch.cumsum(lengths, dim=0), (1, 0))
+            q = pack(q, cu_seqlens)
+            k = pack(k, cu_seqlens)
+            v = pack(v, cu_seqlens)
+            g = pack(g, cu_seqlens)
+            beta = pack(beta, cu_seqlens)
+            do = pack(do, cu_seqlens)
         else:
             assert case.batch_size == 1
             cu_seqlens = torch.tensor(case.cu_seqlens, device=device, dtype=torch.int32)
+            assert cu_seqlens[0] == 0
+            assert cu_seqlens[-1] == case.num_tokens
+            assert (cu_seqlens[1:] - cu_seqlens[:-1]).min() > 0
             real_batch_size = cu_seqlens.numel() - 1
             if case.use_h0:
                 h0 = torch.randn(
@@ -117,12 +126,6 @@ def make_inputs(
                     device=device,
                     dtype=torch.float32,
                 ) / 8
-        q = pack(q, cu_seqlens)
-        k = pack(k, cu_seqlens)
-        v = pack(v, cu_seqlens)
-        g = pack(g, cu_seqlens)
-        beta = pack(beta, cu_seqlens)
-        do = pack(do, cu_seqlens)
     return {
         "q": q,
         "k": k,
