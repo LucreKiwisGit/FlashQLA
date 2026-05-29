@@ -4,12 +4,12 @@ import torch
 from flash_qla.ops.gated_delta_rule.chunk.hopper import kkt_solve
 from ref_gdr import torch_kkt_fwd, torch_solve
 
-from .cases import CHUNK_SIZE, FAST_CASES, make_inputs
+from .cases import CHUNK_SIZE, STRONG_CASES, make_inputs
 from .compare import assert_close
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("case", FAST_CASES, ids=lambda c: c.name)
+@pytest.mark.parametrize("case", STRONG_CASES, ids=lambda c: c.name)
 def test_kkt_solve(case):
     inputs = make_inputs(case)
     k = inputs["k"]

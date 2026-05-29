@@ -9,11 +9,11 @@ from ref_gdr import (
     torch_chunk_wy_bwd,
 )
 
-from .cases import CHUNK_SIZE, FAST_CASES, fwd_intermediates, make_inputs
+from .cases import CHUNK_SIZE, STRONG_CASES, fwd_intermediates, make_inputs
 from .compare import assert_allclose_dict
 
 
-NO_GROUP_CASES = [case for case in FAST_CASES if case.num_k_heads == case.num_v_heads]
+NO_GROUP_CASES = [case for case in STRONG_CASES if case.num_k_heads == case.num_v_heads]
 
 
 @pytest.mark.cuda

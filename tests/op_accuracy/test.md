@@ -8,7 +8,7 @@
 
 强看护范围说明：
 
-公共 case matrix 覆盖 single-token、整 chunk、tail chunk、h0、grouped heads、随机 varlen pack、显式 varlen no-h0 和显式 varlen tail。新增 case 会被 cumsum/kkt/fused forward/fused h/fused backward 共享覆盖；backward 仍跳过 grouped-head case。
+公共 strong case matrix 覆盖 single-token、整 chunk、tail chunk、跨多 chunk、multi-batch h0、grouped heads、随机 varlen pack、显式 varlen no-h0、显式 varlen tail、密集 varlen 边界和 varlen grouped tail。strong case 会被 cumsum/kkt/fused forward/fused h/fused backward 共享覆盖；backward 仍跳过 grouped-head case。
 
 按算子单独跑：
 

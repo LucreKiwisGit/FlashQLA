@@ -4,12 +4,12 @@ import torch
 from flash_qla.ops.utils import chunk_local_cumsum
 from ref_gdr import torch_cumsum
 
-from .cases import CHUNK_SIZE, FAST_CASES, make_inputs
+from .cases import CHUNK_SIZE, STRONG_CASES, make_inputs
 from .compare import assert_close
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("case", FAST_CASES, ids=lambda c: c.name)
+@pytest.mark.parametrize("case", STRONG_CASES, ids=lambda c: c.name)
 @pytest.mark.parametrize("reverse", [False, True])
 def test_chunk_local_cumsum(case, reverse):
     inputs = make_inputs(case)

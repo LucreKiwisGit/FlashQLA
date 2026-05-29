@@ -35,7 +35,15 @@ FAST_CASES = [
     OpCase("varlen_tail", 1, 193, 4, 4, varlen=True, use_h0=True, cu_seqlens=(0, 1, 64, 97, 193), seed=14),
 ]
 
-PRODUCT_CASES = FAST_CASES + [
+STRONG_CASES = FAST_CASES + [
+    OpCase("fixed_two_chunks_plus_one", 2, 130, 4, 4, varlen=False, use_h0=True, seed=18),
+    OpCase("fixed_multi_batch_h0", 3, 65, 4, 4, varlen=False, use_h0=True, seed=19),
+    OpCase("grouped_exact_chunk", 1, 64, 2, 4, varlen=False, use_h0=False, seed=20),
+    OpCase("varlen_many_boundaries", 1, 130, 4, 4, varlen=True, use_h0=True, cu_seqlens=(0, 2, 63, 64, 65, 130), seed=23),
+    OpCase("varlen_grouped_tail", 1, 191, 2, 4, varlen=True, use_h0=True, cu_seqlens=(0, 32, 95, 191), seed=24),
+]
+
+PRODUCT_CASES = STRONG_CASES + [
     OpCase("short_edge", 3, 33, 4, 4, varlen=False, use_h0=True, seed=21),
     OpCase("long_cp_shape", 1, 4096, 4, 4, varlen=True, use_h0=True, cu_seqlens=(0, 127, 512, 1024, 2048, 4096), seed=22),
 ]

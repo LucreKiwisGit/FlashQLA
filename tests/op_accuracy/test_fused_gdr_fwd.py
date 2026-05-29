@@ -4,12 +4,12 @@ import torch
 from flash_qla.ops.gated_delta_rule.chunk.hopper import fused_gdr_fwd
 from ref_gdr import torch_chunk_gdr_fwd, torch_chunk_o_fwd
 
-from .cases import CHUNK_SIZE, FAST_CASES, fwd_intermediates, make_inputs
+from .cases import CHUNK_SIZE, STRONG_CASES, fwd_intermediates, make_inputs
 from .compare import assert_allclose_dict
 
 
 @pytest.mark.cuda
-@pytest.mark.parametrize("case", FAST_CASES, ids=lambda c: c.name)
+@pytest.mark.parametrize("case", STRONG_CASES, ids=lambda c: c.name)
 def test_fused_gdr_fwd(case):
     inputs = make_inputs(case)
     g, a, w, u = fwd_intermediates(inputs)
