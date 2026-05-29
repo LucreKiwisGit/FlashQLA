@@ -178,12 +178,17 @@ def tilelang_correct_h0(
             with T.Kernel(
                 T.ceildiv(DV, block_DV) * H * raw_batch_size, threads=128
             ) as (bbhv,):
+                bbhv_i = T.alloc_var("int32")
+                bbhv_i = bbhv
                 bbh, bv = (
-                    bbhv // T.ceildiv(DV, block_DV),
-                    bbhv % T.ceildiv(DV, block_DV),
+                    bbhv_i // T.ceildiv(DV, block_DV),
+                    bbhv_i % T.ceildiv(DV, block_DV),
                 )
                 bb, bh = bbh // H, bbh % H
 
+                seq_start_idx = T.alloc_var("int32")
+                seq_end_idx = T.alloc_var("int32")
+                num_iters = T.alloc_var("int32")
                 seq_start_idx = seq_map_r2c[bb]
                 seq_end_idx = seq_map_r2c[bb + 1]
                 num_iters = seq_end_idx - seq_start_idx
@@ -222,12 +227,17 @@ def tilelang_correct_h0(
             with T.Kernel(
                 T.ceildiv(DV, block_DV) * H * raw_batch_size, threads=128
             ) as (bbhv,):
+                bbhv_i = T.alloc_var("int32")
+                bbhv_i = bbhv
                 bbh, bv = (
-                    bbhv // T.ceildiv(DV, block_DV),
-                    bbhv % T.ceildiv(DV, block_DV),
+                    bbhv_i // T.ceildiv(DV, block_DV),
+                    bbhv_i % T.ceildiv(DV, block_DV),
                 )
                 bb, bh = bbh // H, bbh % H
 
+                seq_start_idx = T.alloc_var("int32")
+                seq_end_idx = T.alloc_var("int32")
+                num_iters = T.alloc_var("int32")
                 seq_start_idx = seq_map_r2c[bb]
                 seq_end_idx = seq_map_r2c[bb + 1]
                 num_iters = seq_end_idx - seq_start_idx
