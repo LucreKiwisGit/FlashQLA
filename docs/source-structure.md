@@ -1,26 +1,29 @@
-# FlashQLA Source Structure
+# FlashQLA 源码结构
 
-This document summarizes the main source layout and execution flow of FlashQLA.
+本文概述 FlashQLA 的主要源码布局和执行流程。
 
-## Overview
+## 总览
 
-FlashQLA is a Python package built around TileLang kernels for Gated Delta Rule
-chunked prefill. The public Python API is intentionally small, while most of the
-implementation complexity lives in Hopper-specific TileLang kernels under
-`flash_qla/ops/gated_delta_rule/chunk/hopper`.
+FlashQLA 是一个围绕 TileLang kernel 构建的 Python package，用于 Gated
+Delta Rule 的 chunked prefill。公开 Python API 保持较小，主要实现复杂度位于
+`flash_qla/ops/gated_delta_rule/chunk/` 下的架构相关 TileLang kernel，以及
+`flash_qla/ops/utils/` 下的共享 utility kernel。
 
-At a high level:
+总体结构：
 
-- `flash_qla/__init__.py` exports the public API.
-- `flash_qla/ops/gated_delta_rule/chunk/__init__.py` wires together forward,
-  backward, autograd, preprocessing, and kernel calls.
-- `flash_qla/ops/gated_delta_rule/chunk/hopper/` contains SM90 TileLang kernels.
-- `flash_qla/ops/utils/` contains small TileLang utility kernels.
-- `flash_qla/utils/` contains Python-side tensor/index/packing/profiling helpers.
-- `tests/` contains a PyTorch reference implementation and correctness tests.
-- `benchmark/` contains benchmark scripts against FLA and FlashInfer.
+- `flash_qla/__init__.py` 导出公开 API。
+- `flash_qla/ops/gated_delta_rule/chunk/__init__.py` 串接 forward、backward、
+  autograd、预处理和 kernel 调用。
+- `flash_qla/ops/gated_delta_rule/chunk/backend.py` 根据 GPU compute capability
+  选择 Hopper 或 Ampere 后端。
+- `flash_qla/ops/gated_delta_rule/chunk/hopper/` 包含 SM90/Hopper TileLang kernel。
+- `flash_qla/ops/gated_delta_rule/chunk/ampere/` 包含 Ampere 后端实现和待迁移 stub。
+- `flash_qla/ops/utils/` 包含共享 TileLang utility kernel。
+- `flash_qla/utils/` 包含 Python 侧 tensor、index、packing、profiling helper。
+- `tests/` 包含 PyTorch reference 和 correctness test。
+- `benchmark/` 包含与 FLA、FlashInfer 对比的 benchmark 脚本。
 
-## Top-Level Layout
+## 顶层布局
 
 ```text
 FlashQLA/
@@ -29,8 +32,16 @@ FlashQLA/
 │   ├── ops/
 │   │   ├── gated_delta_rule/chunk/
 │   │   │   ├── __init__.py
+│   │   │   ├── backend.py
 │   │   │   ├── cp_context.py
-│   │   │   └── hopper/
+│   │   │   ├── hopper/
+│   │   │   │   ├── __init__.py
+│   │   │   │   ├── cp_fwd.py
+│   │   │   │   ├── fused_bwd.py
+│   │   │   │   ├── fused_fwd.py
+│   │   │   │   ├── kkt_solve.py
+│   │   │   │   └── prepare_h.py
+│   │   │   └── ampere/
 │   │   │       ├── __init__.py
 │   │   │       ├── cp_fwd.py
 │   │   │       ├── fused_bwd.py
@@ -51,21 +62,20 @@ FlashQLA/
 └── README.md
 ```
 
-## Public API
+## 公开 API
 
-The package root exports three functions:
+package root 导出三个函数：
 
 - `chunk_gated_delta_rule`
 - `chunk_gated_delta_rule_fwd`
 - `chunk_gated_delta_rule_bwd`
 
-These are imported from `flash_qla.ops.gated_delta_rule.chunk`.
+这些函数从 `flash_qla.ops.gated_delta_rule.chunk` 导入。
 
-The high-level `chunk_gated_delta_rule` function wraps the fused kernels with a
-custom `torch.autograd.Function`. The lower-level forward and backward functions
-can be called directly by tests and benchmark scripts.
+高层 `chunk_gated_delta_rule` 通过自定义 `torch.autograd.Function` 包装 fused
+kernel。低层 forward 和 backward 函数可以被测试和 benchmark 脚本直接调用。
 
-## Main Execution Flow
+## 主执行流程
 
 ### Forward
 
@@ -75,14 +85,13 @@ chunk_gated_delta_rule
     -> chunk_gated_delta_rule_fwd
       -> chunk_local_cumsum(g)
       -> kkt_solve(k, beta)
-      -> intra_card_cp_preprocess(...)  # optional auto CP
+      -> intra_card_cp_preprocess(...)  # 可选 auto CP
       -> fused_gdr_fwd(...)
 ```
 
-Forward preprocessing computes the chunk-local cumulative gate values and the
-per-chunk `A` matrix. If `auto_cp` is enabled, long single-batch or varlen
-inputs may be split for intra-card context parallelism before the fused forward
-kernel is launched.
+forward 预处理会计算 chunk-local cumulative gate，以及每个 chunk 的 `A` 矩阵。
+如果启用 `auto_cp`，长序列的 single-batch 或 varlen 输入可能会先拆分成
+intra-card context parallelism segment，再启动 fused forward kernel。
 
 ### Backward
 
@@ -91,116 +100,138 @@ ChunkGatedDeltaRuleFunction.backward
   -> chunk_gated_delta_rule_bwd
     -> fused_gdr_h(...)
     -> fused_gdr_bwd(...)
-    -> group_reduce_vector(...)      # when v heads exceed q/k heads
+    -> group_reduce_vector(...)      # 当 v heads 多于 q/k heads 时
     -> chunk_local_cumsum(dg, reverse=True)
 ```
 
-Backward first reconstructs the hidden states needed by the fused backward
-kernel, then computes gradients. If q/k heads were grouped under more v heads,
-`dq` and `dk` are reduced back to the q/k head count.
+backward 先重构 fused backward kernel 需要的 hidden states，然后计算梯度。如果
+q/k heads 被更多 v heads 分组展开，`dq` 和 `dk` 会通过 `group_reduce_vector`
+规约回 q/k head 数。
 
-## Core Kernel Modules
+## 后端选择
 
-### `hopper/kkt_solve.py`
+`chunk/backend.py` 根据 `tilelang.contrib.nvcc.get_target_compute_version()` 选择
+后端：
 
-Builds the chunk-local `A` tensor from `k` and `beta`. The wrapper asserts the
-current specialized configuration:
+```text
+sm90      -> hopper
+sm80/sm86 -> ampere
+其他架构   -> 显式报错
+```
+
+测试侧 `tests/op_accuracy/backend.py` 通过环境变量选择待测后端：
+
+```bash
+FLASH_QLA_OP_BACKEND=hopper pytest -q tests/op_accuracy
+FLASH_QLA_OP_BACKEND=ampere pytest -q tests/op_accuracy
+```
+
+## 核心 Kernel 模块
+
+### `chunk/hopper/kkt_solve.py`
+
+从 `k` 和 `beta` 构建 chunk-local `A` 张量。wrapper 当前专门约束：
 
 - key dimension `K == 128`
 - `chunk_size == 64`
 
-It supports both regular batch layout and variable-length inputs via
-`cu_seqlens`.
+支持普通 batch layout 和通过 `cu_seqlens` 表示的 variable-length 输入。
 
-### `hopper/fused_fwd.py`
+### `chunk/ampere/kkt_solve.py`
 
-Contains the fused forward TileLang kernel. It computes:
+Ampere 版本的 `kkt_solve` 初版实现。它保留 Hopper 数学流程，但移除 Hopper
+producer/consumer schedule、named barrier 和 `T.set_max_nreg` 调度，使用更保守的
+单阶段 `threads=128` kernel。
+
+详细流程见：
+
+- `docs/op-kernels/kkt-solve.md`
+
+### `chunk/hopper/fused_fwd.py`
+
+包含 fused forward TileLang kernel。它计算：
 
 - output `o`
-- optional per-chunk hidden states `h`
-- optional final state
+- 可选 per-chunk hidden states `h`
+- 可选 final state
 
-The wrapper selects a `block_DV` based on effective grid size and the GPU SM
-count. It also handles regular, varlen, and context-parallel execution metadata.
+wrapper 会基于有效 grid size 和 GPU SM 数选择 `block_DV`，同时处理普通输入、
+varlen 输入和 context-parallel metadata。
 
-### `hopper/prepare_h.py`
+### `chunk/hopper/prepare_h.py`
 
-Computes or reconstructs hidden states. It is used in two places:
+计算或重构 hidden states。它用于两个场景：
 
-- backward preprocessing, where `h` is needed by `fused_gdr_bwd`
-- context-parallel preprocessing, where intermediate final states are needed to
-  build corrected initial states for split sequences
+- backward 预处理，因为 `fused_gdr_bwd` 需要 `h`
+- context-parallel 预处理，因为需要中间 final states 来为拆分 sequence 构造
+  corrected initial states
 
-### `hopper/fused_bwd.py`
+### `chunk/hopper/fused_bwd.py`
 
-Contains the fused backward TileLang kernel. It produces:
+包含 fused backward TileLang kernel。它产生：
 
 - `dq`
 - `dk`
 - `dv`
 - `dg`
 - `db`
-- optional `dh0`
+- 可选 `dh0`
 
-As with the forward path, the wrapper assumes `K == V == 128` and
-`chunk_size == 64`.
+与 forward 路径一样，wrapper 假设 `K == V == 128` 且 `chunk_size == 64`。
 
-### `hopper/cp_fwd.py`
+### `chunk/hopper/cp_fwd.py`
 
-Provides helper kernels for intra-card context parallelism:
+提供 intra-card context parallelism helper kernel：
 
-- `get_warmup_chunks` determines how many chunks are needed before a split state
-  can be trusted, based on the cumulative gate decay.
-- `correct_initial_states` builds corrected initial states for split CP
-  segments.
+- `get_warmup_chunks` 根据 cumulative gate decay 判断 split state 可信前需要
+  多少 warmup chunks。
+- `correct_initial_states` 为拆分后的 CP segment 构造 corrected initial states。
 
-## Context Parallel Preprocessing
+## Context Parallel 预处理
 
-`cp_context.py` implements the auto-CP decision and preprocessing.
+`cp_context.py` 实现 auto-CP 的决策和预处理。
 
-The flow is:
+流程：
 
-1. Build or reuse `cu_seqlens`.
-2. Estimate a good local chunk count from sequence length, number of v heads,
-   and GPU SM count.
-3. Split long sequences into CP segments when the effective batch/head
-   parallelism is low.
-4. Run warmup-state preparation.
-5. Correct the initial state for each split segment.
-6. Pass CP metadata into `fused_gdr_fwd`.
+1. 构造或复用 `cu_seqlens`。
+2. 根据 sequence length、v head 数和 GPU SM 数估算合适的 local chunk count。
+3. 当有效 batch/head 并行度较低时，把长 sequence 拆成 CP segments。
+4. 执行 warmup-state preparation。
+5. 为每个 split segment 修正 initial state。
+6. 把 CP metadata 传给 `fused_gdr_fwd`。
 
-The CP path is bypassed when:
+以下情况会绕过 CP path：
 
-- batch size is greater than 1 in non-varlen mode
-- the heuristic decides natural occupancy is already sufficient
-- `auto_cp=False`
+- 非 varlen 模式下 batch size 大于 1。
+- heuristic 判断自然 occupancy 已经足够。
+- `auto_cp=False`。
 
-## Utility Modules
+## Utility 模块
 
 ### `flash_qla/ops/utils/cumsum.py`
 
-Implements `chunk_local_cumsum`, a TileLang kernel for forward or reverse
-chunk-local cumulative sums over the gate tensor `g`.
+实现 `chunk_local_cumsum`。这是共享 TileLang kernel，用于对 gate tensor `g`
+执行 forward 或 reverse 的 chunk-local cumulative sum。
 
 ### `flash_qla/ops/utils/group_reduce.py`
 
-Implements `group_reduce_vector`, which sums gradients from expanded v-head
-groups back into q/k head groups.
+实现 `group_reduce_vector`。该共享 TileLang kernel 会把 expanded v-head 空间中的
+梯度求和规约回 q/k head 空间。
 
 ### `flash_qla/utils/index.py`
 
-Provides:
+提供：
 
-- `tensor_cache`, a small identity-based LRU cache
+- `tensor_cache`：一个小型 identity-based LRU cache。
 - `prepare_lens`
 - `prepare_chunk_indices`
 - `prepare_chunk_offsets`
 
-These helpers are used heavily by varlen and chunked kernels.
+这些 helper 被 varlen 和 chunked kernel 大量使用。
 
 ### `flash_qla/utils/pack.py`
 
-Provides utilities used mainly by tests and reference code:
+提供测试和 reference code 主要使用的工具：
 
 - `pack`
 - `unpack`
@@ -209,67 +240,76 @@ Provides utilities used mainly by tests and reference code:
 
 ### `flash_qla/utils/math.py`
 
-Provides `l2norm`, implemented through a compiled helper and used by tests,
-benchmarks, and the optional high-level API normalization path.
+提供 `l2norm`。它通过 compiled helper 实现，供测试、benchmark 和可选的高层 API
+normalization 路径使用。
 
 ### `flash_qla/utils/profiler.py`
 
-Wraps `torch.profiler` and `tilelang.profiler.do_bench` to collect per-kernel
-latency and total benchmark time.
+封装 `torch.profiler` 和 `tilelang.profiler.do_bench`，用于收集单 kernel latency
+和总 benchmark time。
 
-## Tests
+## 测试
 
-`tests/ref_gdr.py` contains a pure PyTorch reference implementation for forward
-and backward Gated Delta Rule operations. This is the main correctness oracle.
+`tests/ref_gdr.py` 包含 pure PyTorch reference implementation，是 forward 和
+backward Gated Delta Rule 操作的主要 correctness oracle。
 
-`tests/test_gdr.py` generates random inputs, compares QLA against the PyTorch
-reference and FLA, and can also print speed comparisons.
+`tests/op_accuracy/` 包含算子级 accuracy tests，用于逐个验证 utility、fused
+kernel 和 CP helper。
 
-`tests/test_function_signature.py` statically parses the autograd class to make
-sure the backward return tuple has the same number of entries as the forward
-input list, excluding `ctx`. This test can run without importing CUDA kernels.
+`tests/test_gdr.py` 生成随机输入，把 QLA 与 PyTorch reference、FLA 对比，并可打印
+速度对比。
 
-## Benchmarks
+`tests/test_function_signature.py` 静态解析 autograd class，确认 backward return
+tuple 数量与 forward input list 数量一致，不包含 `ctx`。该测试可以不导入 CUDA
+kernel 运行。
 
-`benchmark/bench_gated_delta_rule.py` compares FlashQLA with FLA and, when
-installed, FlashInfer. It defines representative model/head configurations and
-sequence-length configurations for forward and backward timing.
+## Benchmark
 
-The benchmark assumes CUDA execution and the project dependencies listed in
-`README.md`.
+`benchmark/bench_gated_delta_rule.py` 将 FlashQLA 与 FLA 以及可选的 FlashInfer
+对比。它定义了代表性的 model/head 配置和 sequence-length 配置，用于 forward 和
+backward timing。
 
-## Important Constraints
+benchmark 假设在 CUDA 上运行，并依赖 `README.md` 中列出的项目依赖。
 
-The current implementation is specialized rather than fully general:
+## 重要约束
 
-- SM90/Hopper only.
-- CUDA 12.8 or newer is expected by the README.
-- PyTorch 2.8 or newer is expected by the README.
-- TileLang is pinned to `0.1.8` in `setup.py`.
-- Main fused kernels assume `K == V == 128`.
-- Chunk size is fixed at `64`.
-- High-level API rejects `float32` input and expects fp16 or bf16.
-- `head_first=True` is not supported.
-- Varlen mode expects flattened inputs with batch size `1` plus `cu_seqlens`.
+当前实现是专用实现，不是完全通用实现：
 
-## Reading Guide
+- Hopper 后端支持 SM90。
+- Ampere 后端正在迁移，当前只具备部分算子实现。
+- README 期望 CUDA 12.8 或更新版本。
+- README 期望 PyTorch 2.8 或更新版本。
+- `setup.py` 中 TileLang 固定为 `0.1.8`。
+- 主要 fused kernel 假设 `K == V == 128`。
+- chunk size 固定为 `64`。
+- 高层 API 拒绝 `float32` 输入，期望 fp16 或 bf16。
+- 不支持 `head_first=True`。
+- varlen 模式期望 flattened input，batch size 为 `1`，并提供 `cu_seqlens`。
 
-For API behavior, start with:
+## 阅读顺序
+
+理解 API 行为，先读：
 
 1. `flash_qla/__init__.py`
 2. `flash_qla/ops/gated_delta_rule/chunk/__init__.py`
 
-For forward kernel details, read:
+理解 forward kernel，读：
 
 1. `flash_qla/ops/gated_delta_rule/chunk/hopper/kkt_solve.py`
 2. `flash_qla/ops/gated_delta_rule/chunk/hopper/fused_fwd.py`
 
-For backward behavior, read:
+理解 Ampere 迁移，读：
+
+1. `flash_qla/ops/gated_delta_rule/chunk/backend.py`
+2. `flash_qla/ops/gated_delta_rule/chunk/ampere/kkt_solve.py`
+3. `docs/op-kernels/kkt-solve.md`
+
+理解 backward 行为，读：
 
 1. `flash_qla/ops/gated_delta_rule/chunk/hopper/prepare_h.py`
 2. `flash_qla/ops/gated_delta_rule/chunk/hopper/fused_bwd.py`
 
-For variable-length and context-parallel behavior, read:
+理解 variable-length 和 context-parallel 行为，读：
 
 1. `flash_qla/utils/index.py`
 2. `flash_qla/ops/gated_delta_rule/chunk/cp_context.py`

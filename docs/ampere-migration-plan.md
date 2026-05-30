@@ -1,29 +1,25 @@
-# FlashQLA Ampere Migration Plan
+# FlashQLA Ampere 迁移计划
 
-This document describes a staged plan for porting the current Hopper-only
-FlashQLA implementation to Ampere.
+本文描述把当前 Hopper 优先的 FlashQLA 实现迁移到 Ampere 的分阶段计划。
 
-The central rule is: do not start optimizing an Ampere kernel until its
-operator-level accuracy test exists and is treated as the migration standard.
+核心原则：在某个 Ampere kernel 开始优化之前，必须先有算子级 accuracy test，并把
+该 test 作为迁移正确性标准。
 
-## Goals
+## 目标
 
-1. Split the current end-to-end Hopper behavior into operator-level accuracy
-   checks.
-2. Use those checks as the only correctness standard while implementing Ampere
-   kernels one by one.
-3. Keep the high-level FlashQLA API stable while adding architecture-specific
-   implementations under the operator layer.
+1. 把当前端到端 Hopper 行为拆成算子级 accuracy checks。
+2. 迁移 Ampere kernel 时，只以这些算子级 checks 作为正确性标准。
+3. 保持高层 FlashQLA API 稳定，在算子层下面增加架构相关实现。
 
-## Current Operator Surface
+## 当前算子范围
 
-The current public interfaces are:
+当前公开接口：
 
 - `chunk_gated_delta_rule_fwd`
 - `chunk_gated_delta_rule_bwd`
 - `chunk_gated_delta_rule`
 
-The current kernel and utility operator list is:
+当前 kernel 和 utility 算子列表：
 
 - `chunk_local_cumsum`
 - `kkt_solve`
@@ -34,8 +30,7 @@ The current kernel and utility operator list is:
 - `get_warmup_chunks`
 - `correct_initial_states`
 
-The PyTorch reference implementation in `tests/ref_gdr.py` exposes a finer
-algorithmic decomposition:
+`tests/ref_gdr.py` 中的 PyTorch reference 暴露了更细的算法分解：
 
 - `torch_cumsum`
 - `torch_kkt_fwd`
@@ -48,28 +43,26 @@ algorithmic decomposition:
 - `torch_chunk_dqkwg_bwd`
 - `torch_chunk_wy_bwd`
 
-The migration tests should use this decomposition to create stable correctness
-targets, even when the production kernel remains fused.
+迁移测试应该使用这套分解建立稳定的 correctness target，即使生产 kernel 仍然保持
+fused 形态。
 
-## Progress Tracking
+## 进度记录
 
-Last updated: 2026-05-30.
+最后更新：2026-05-30。
 
-Current phase: Stage 1 operator accuracy standards complete; backend skeleton
-and backend dispatch are in place. Ready to start Ampere operator
-implementation.
+当前阶段：Stage 1 算子级 accuracy 标准已完成；backend skeleton 和 backend
+dispatch 已就位；正在验证 shared utility 和 Ampere `kkt_solve` 初版实现。
 
-Completed so far:
+已完成：
 
-- Generated the initial `tests/op_accuracy/` suite for all planned operator
-  groups: shared cases, shared comparison helper, utility operators, fused
-  forward-path kernels, fused backward-path kernels, and CP helper kernels.
-- Expanded the common strong case matrix to cover single-token, exact chunk,
-  tail chunk, multi-chunk, multi-batch initial state, grouped heads, random
-  varlen packing, explicit varlen no-h0, explicit varlen tail, dense varlen
-  boundaries, and varlen grouped tail.
-- Calibrated all operator-level tests against the Hopper implementation and
-  PyTorch reference:
+- 生成初始 `tests/op_accuracy/` 测试套件，覆盖 shared cases、shared comparison
+  helper、utility operators、fused forward-path kernels、fused backward-path
+  kernels 和 CP helper kernels。
+- 扩展 common strong case matrix，覆盖 single-token、exact chunk、tail chunk、
+  multi-chunk、multi-batch initial state、grouped heads、random varlen packing、
+  explicit varlen no-h0、explicit varlen tail、dense varlen boundaries 和
+  varlen grouped tail。
+- 用 Hopper 实现和 PyTorch reference 校准所有算子级测试：
   - `chunk_local_cumsum`
   - `group_reduce_vector`
   - `kkt_solve`
@@ -78,33 +71,35 @@ Completed so far:
   - `fused_gdr_bwd`
   - `get_warmup_chunks`
   - `correct_initial_states`
-- Validated CP-enabled forward behavior and high-level end-to-end public API
-  paths:
+- 验证 CP-enabled forward 行为和高层端到端公开 API 路径：
   - `fused_gdr_fwd` with CP behavior
   - `chunk_gated_delta_rule_fwd`
   - `chunk_gated_delta_rule_bwd`
   - `chunk_gated_delta_rule`
-- Expanded utility and CP helper coverage:
+- 扩展 utility 和 CP helper 覆盖：
   - `test_group_reduce.py`: 8 cases
   - `test_cp_warmup.py`: 7 cases
   - `test_cp_correct_h0.py`: 8 cases
-- Added the backend dispatch framework:
-  - production `chunk` backend selector for Hopper and Ampere
-  - `ampere` backend package skeleton with explicit unimplemented stubs
-  - `tests/op_accuracy/backend.py` for running operator accuracy tests against
-    a selected backend
-- Reviewed shared utility operators for Ampere migration:
-  - `chunk_local_cumsum` stays in `flash_qla.ops.utils` as a shared TileLang
-    implementation; no separate Ampere package implementation is needed.
-  - `group_reduce_vector` stays in `flash_qla.ops.utils` as a shared TileLang
-    implementation; no separate Ampere package implementation is needed.
+- 增加 backend dispatch 框架：
+  - production `chunk` backend selector，支持 Hopper 和 Ampere。
+  - `ampere` backend package skeleton，未迁移算子显式 stub。
+  - `tests/op_accuracy/backend.py` 支持选择待测 backend。
+- 复查 shared utility operator：
+  - `chunk_local_cumsum` 保持在 `flash_qla.ops.utils`，作为 shared TileLang
+    implementation；不需要单独 Ampere package 实现。
+  - `group_reduce_vector` 保持在 `flash_qla.ops.utils`，作为 shared TileLang
+    implementation；不需要单独 Ampere package 实现。
+- 增加 `kkt_solve` 详细算子流程文档：
+  - `docs/op-kernels/kkt-solve.md`
+  - 覆盖抽象操作、tile 映射、shared-memory size、fragment buffer、执行阶段、
+    Hopper/Ampere schedule 差异。
 
-In progress:
+进行中：
 
-- Validate shared utility operators on Ampere, then start the first
-  architecture-specific target: `kkt_solve`.
+- 在 Ampere 上验证 shared utility operators。
+- 验证 Ampere `kkt_solve` 初版实现。
 
-Recent git context:
+近期 git 上下文：
 
 - `33a09e5 Add op accuracy tests`
 - `6c53436 Fix explicit varlen op accuracy inputs`
@@ -115,38 +110,39 @@ Recent git context:
 - `11a50da Focus fused h accuracy on hidden states`
 - `624d6c0 Expand utility op accuracy cases`
 
-## Operator Migration Plan
+## 算子迁移计划
 
-Track every operator through test generation, test calibration, Ampere
-implementation, and dependent validation. Do not treat an initial test file as
-the correctness standard until that operator's calibration is complete.
+每个算子都要跟踪 test generation、test calibration、Ampere implementation 和
+dependent validation。不要把初始测试文件直接视为 correctness standard，必须先完成该
+算子的校准。
 
-| Order | Operator | Scope | Current status | Next action |
+| Order | Operator | Scope | 当前状态 | 下一步 |
 | --- | --- | --- | --- | --- |
-| 1 | `chunk_local_cumsum` | Shared utility | Test generated and calibrated; shared TileLang implementation reviewed | Validate existing shared implementation on Ampere |
-| 2 | `group_reduce_vector` | Shared utility | Test generated and calibrated; shared TileLang implementation reviewed | Validate existing shared implementation on Ampere |
-| 3 | `kkt_solve` | Forward dependency | Test generated and calibrated | First operator requiring an Ampere package implementation |
-| 4 | `fused_gdr_h` | Hidden-state preparation | Base `h` test generated and calibrated | Keep final-state/CP correction coverage in CP-specific tests |
-| 5 | `fused_gdr_fwd` without CP | Main forward fused kernel | Test generated and calibrated | Use as non-CP forward Ampere target |
-| 6 | `fused_gdr_bwd` | Backward fused kernel | Test generated and calibrated | Use after `fused_gdr_h` is stable on Ampere |
-| 7 | `get_warmup_chunks` | CP helper | Test generated and calibrated | Use as CP helper Ampere target |
-| 8 | `correct_initial_states` | CP helper | Test generated and calibrated | Use as CP helper Ampere target |
-| 9 | `fused_gdr_fwd` with CP | CP-enabled forward path | Validated | Use after CP helpers and non-CP forward are stable on Ampere |
-| 10 | `chunk_gated_delta_rule_fwd` | Public forward API | End-to-end validated | Re-run after Ampere backend selector is added |
-| 11 | `chunk_gated_delta_rule_bwd` | Public backward API | End-to-end validated | Re-run after Ampere backend selector is added |
-| 12 | `chunk_gated_delta_rule` | Public autograd API | High-level autograd validated | Re-run after Ampere backend selector is added |
+| 1 | `chunk_local_cumsum` | Shared utility | 已生成并校准测试；已复查 shared TileLang 实现 | 在 Ampere 上验证现有 shared 实现 |
+| 2 | `group_reduce_vector` | Shared utility | 已生成并校准测试；已复查 shared TileLang 实现 | 在 Ampere 上验证现有 shared 实现 |
+| 3 | `kkt_solve` | Forward dependency | 已生成并校准测试；已添加 Ampere 初版实现 | 用 `FLASH_QLA_OP_BACKEND=ampere` 在 Ampere 上验证 |
+| 4 | `fused_gdr_h` | Hidden-state preparation | base `h` 测试已生成并校准 | final-state/CP correction 覆盖保留在 CP-specific tests |
+| 5 | `fused_gdr_fwd` without CP | Main forward fused kernel | 测试已生成并校准 | 作为 non-CP forward Ampere target |
+| 6 | `fused_gdr_bwd` | Backward fused kernel | 测试已生成并校准 | 在 `fused_gdr_h` 于 Ampere 稳定后迁移 |
+| 7 | `get_warmup_chunks` | CP helper | 测试已生成并校准 | 作为 CP helper Ampere target |
+| 8 | `correct_initial_states` | CP helper | 测试已生成并校准 | 作为 CP helper Ampere target |
+| 9 | `fused_gdr_fwd` with CP | CP-enabled forward path | 已验证 | 在 CP helpers 和 non-CP forward 稳定后迁移 |
+| 10 | `chunk_gated_delta_rule_fwd` | Public forward API | 端到端已验证 | Ampere backend selector 完成后重跑 |
+| 11 | `chunk_gated_delta_rule_bwd` | Public backward API | 端到端已验证 | Ampere backend selector 完成后重跑 |
+| 12 | `chunk_gated_delta_rule` | Public autograd API | 高层 autograd 已验证 | Ampere backend selector 完成后重跑 |
 
-## Stage 1: Build Operator Accuracy Standards
+## Stage 1：建立算子级 Accuracy 标准
 
-Create an operator-level test suite before writing Ampere kernels.
+在写 Ampere kernel 之前，先建立算子级测试套件。
 
-Recommended file layout:
+推荐文件布局：
 
 ```text
 tests/op_accuracy/
 ├── conftest.py
 ├── cases.py
 ├── compare.py
+├── backend.py
 ├── test_cumsum.py
 ├── test_kkt_solve.py
 ├── test_fused_gdr_fwd.py
@@ -157,48 +153,45 @@ tests/op_accuracy/
 └── test_cp_correct_h0.py
 ```
 
-### Shared Test Utilities
+### 共享测试工具
 
-`tests/op_accuracy/cases.py` should centralize shape generation. It should cover
-the same scenario families as the existing test settings:
+`tests/op_accuracy/cases.py` 集中生成 shape。它应覆盖与现有测试相同的场景族：
 
-- normal batch inputs
-- flattened varlen inputs with `cu_seqlens`
-- `initial_state=None`
-- `initial_state` present
-- grouped head case where `num_v_heads > num_k_heads`
-- short sequence edge cases
-- non-multiple-of-64 tail chunks
-- long sequence cases that trigger auto CP
+- 普通 batch 输入。
+- 带 `cu_seqlens` 的 flattened varlen 输入。
+- `initial_state=None`。
+- 存在 `initial_state`。
+- grouped head 场景，即 `num_v_heads > num_k_heads`。
+- 短序列边界。
+- 非 64 倍数的 tail chunk。
+- 触发 auto CP 的长序列场景。
 
-Use a small default matrix for fast development and a larger product matrix for
-release validation.
+开发时使用较小默认矩阵，release validation 使用更大的 product matrix。
 
-`tests/op_accuracy/compare.py` should centralize numerical checks:
+`tests/op_accuracy/compare.py` 集中做数值检查：
 
-- absolute max error
-- relative max error against reference max absolute value
-- optional mean absolute error
-- dtype-specific tolerances
-- deterministic seed handling
+- absolute max error。
+- 相对于 reference max absolute value 的 relative max error。
+- 可选 mean absolute error。
+- dtype-specific tolerance。
+- deterministic seed handling。
 
-The current end-to-end test accepts output error up to roughly `2%` of reference
-max value. Operator-level tests should use tighter thresholds where possible and
-document any looser tolerance per operator.
+端到端测试过去允许输出误差约为 reference max value 的 `2%`。算子级测试应尽可能使用
+更严格阈值，并记录哪些算子需要更宽 tolerance。
 
-### Accuracy Standard Per Operator
+### 各算子的 Accuracy 标准
 
 #### `chunk_local_cumsum`
 
-Production operator:
+生产算子：
 
 - `flash_qla.ops.utils.chunk_local_cumsum`
 
-Reference:
+Reference：
 
 - `tests.ref_gdr.torch_cumsum`
 
-Required cases:
+必测场景：
 
 - forward cumsum
 - reverse cumsum
@@ -208,34 +201,35 @@ Required cases:
 
 #### `kkt_solve`
 
-Production operator:
+生产算子：
 
 - `flash_qla.ops.gated_delta_rule.chunk.hopper.kkt_solve`
+- `flash_qla.ops.gated_delta_rule.chunk.ampere.kkt_solve`
 
-Reference chain:
+Reference chain：
 
 ```text
 torch_kkt_fwd
   -> torch_solve
 ```
 
-Required checks:
+必测内容：
 
-- compare final solved `A`
-- fixed batch and varlen
-- grouped q/k heads vs v heads
-- tail chunk
+- 比较最终 solved `A`。
+- fixed batch 和 varlen。
+- grouped q/k heads vs v heads。
+- tail chunk。
 
-This is a good first non-trivial Ampere target because it is self-contained and
-does not require the full forward state transition.
+这是第一个真正需要 Ampere package 实现的非平凡目标，因为它相对自包含，不依赖完整
+forward state transition。
 
 #### `fused_gdr_fwd`
 
-Production operator:
+生产算子：
 
 - `flash_qla.ops.gated_delta_rule.chunk.hopper.fused_gdr_fwd`
 
-Reference chain:
+Reference chain：
 
 ```text
 torch_w_u_fwd
@@ -243,49 +237,48 @@ torch_w_u_fwd
   -> torch_chunk_o_fwd
 ```
 
-Required checks:
+必测内容：
 
 - output `o`
-- optional hidden states `h`
-- optional final state
-- with and without initial state
-- fixed batch and varlen
-- with CP metadata disabled
+- 可选 hidden states `h`
+- 可选 final state
+- 有/无 initial state
+- fixed batch 和 varlen
+- CP metadata disabled
 
-Keep CP-specific checks separate at first. The initial Ampere forward kernel
-should pass non-CP fixed and varlen correctness before CP is introduced.
+CP-specific check 初期单独保留。初版 Ampere forward kernel 应先通过 non-CP fixed
+和 varlen correctness，再引入 CP。
 
 #### `fused_gdr_h`
 
-Production operator:
+生产算子：
 
 - `flash_qla.ops.gated_delta_rule.chunk.hopper.fused_gdr_h`
 
-Reference chain:
+Reference chain：
 
 ```text
 torch_w_u_fwd
   -> torch_chunk_gdr_fwd
 ```
 
-Required checks:
+必测内容：
 
 - hidden states `h`
 - final state
-- final correction buffer only when testing CP behavior
-- fixed batch and varlen
-- with and without initial state
+- final correction buffer 仅在测试 CP 行为时校验
+- fixed batch 和 varlen
+- 有/无 initial state
 
-This operator is a dependency of backward, so it must be validated before
-`fused_gdr_bwd`.
+该算子是 backward 的依赖，因此必须先于 `fused_gdr_bwd` 验证。
 
 #### `fused_gdr_bwd`
 
-Production operator:
+生产算子：
 
 - `flash_qla.ops.gated_delta_rule.chunk.hopper.fused_gdr_bwd`
 
-Reference chain:
+Reference chain：
 
 ```text
 torch_chunk_dv_bwd
@@ -294,99 +287,99 @@ torch_chunk_dqkwg_bwd
 torch_chunk_wy_bwd
 ```
 
-Required checks:
+必测内容：
 
 - `dq`
 - `dk`
 - `dv`
 - `dg`
 - `db`
-- optional `dh0`
-- with and without `dht`
-- fixed batch and varlen
+- 可选 `dh0`
+- 有/无 `dht`
+- fixed batch 和 varlen
 
-This should be migrated after `fused_gdr_h`, because backward consumes `h`.
+该算子应在 `fused_gdr_h` 之后迁移，因为 backward 消费 `h`。
 
 #### `group_reduce_vector`
 
-Production operator:
+生产算子：
 
 - `flash_qla.ops.utils.group_reduce_vector`
 
-Reference:
+Reference：
 
-- simple PyTorch reshape/sum over grouped heads
+- PyTorch reshape/sum over grouped heads
 
-Required checks:
+必测内容：
 
 - `H == Hg`
 - `H > Hg`
-- multiple group sizes
+- 多种 group size
 - tail token blocks
 
 #### `get_warmup_chunks`
 
-Production operator:
+生产算子：
 
 - `flash_qla.ops.gated_delta_rule.chunk.hopper.get_warmup_chunks`
 
-Reference:
+Reference：
 
-- direct PyTorch loop over CP segments and heads
+- 对 CP segments 和 heads 的 direct PyTorch loop
 
-Required checks:
+必测内容：
 
-- all `ht_mask=True`
-- all `ht_mask=False`
+- 全部 `ht_mask=True`
+- 全部 `ht_mask=False`
 - mixed mask
-- heads with no decay crossing threshold
-- heads crossing threshold at different chunks
+- 没有 decay crossing threshold 的 heads
+- 不同 chunk crossing threshold 的 heads
 
 #### `correct_initial_states`
 
-Production operator:
+生产算子：
 
 - `flash_qla.ops.gated_delta_rule.chunk.hopper.correct_initial_states`
 
-Reference:
+Reference：
 
-- direct PyTorch implementation using `ht_buffer`, `mt_buffer`,
-  `fallback_mask`, and `seq_map_r2c`
+- 使用 `ht_buffer`、`mt_buffer`、`fallback_mask`、`seq_map_r2c` 的 direct
+  PyTorch implementation
 
-Required checks:
+必测内容：
 
 - `raw_h0=None`
-- `raw_h0` present
-- one CP segment per raw sequence
-- multiple CP segments per raw sequence
-- fallback and non-fallback paths
+- 存在 `raw_h0`
+- 每个 raw sequence 一个 CP segment
+- 每个 raw sequence 多个 CP segment
+- fallback 和 non-fallback path
 
-## Stage 1 Exit Criteria
+## Stage 1 退出标准
 
-Stage 1 is complete only when:
+Stage 1 完成条件：
 
-- every operator above has a dedicated accuracy test file
-- tests can run without relying on FLA as the reference
-- each operator has clear tolerances in one shared compare helper
-- the existing end-to-end tests still pass on Hopper
-- each test can select the backend under test through a small dispatch layer
+- 上述每个算子都有独立 accuracy test 文件。
+- tests 不依赖 FLA 作为 reference。
+- 每个算子在 shared compare helper 中有明确 tolerance。
+- 现有端到端 tests 在 Hopper 上仍通过。
+- 每个测试可以通过小型 dispatch layer 选择待测 backend。
 
-The backend dispatch layer should make it possible to run the same test against:
+backend dispatch layer 应能让同一个测试运行于：
 
 - Hopper implementation
 - Ampere implementation
-- optional pure PyTorch reference for debugging
+- 可选 pure PyTorch reference，用于 debugging
 
-## Stage 2: Add Ampere Backend Skeleton
+## Stage 2：添加 Ampere Backend Skeleton
 
-Create an architecture-specific module layout parallel to `hopper`:
+创建与 `hopper` 平行的架构相关模块布局：
 
 ```text
 flash_qla/ops/gated_delta_rule/chunk/
 ├── hopper/
 └── ampere/
     ├── __init__.py
-    ├── cumsum.py              # only if shared utility is not reused
+    ├── cumsum.py              # 仅当 shared utility 不复用时需要
     ├── kkt_solve.py
     ├── fused_fwd.py
     ├── prepare_h.py
@@ -394,79 +387,79 @@ flash_qla/ops/gated_delta_rule/chunk/
     └── cp_fwd.py
 ```
 
-The existing import gate should be changed from a hard-coded SM90 check to a
-backend selector:
+把原来硬编码 SM90 的 import gate 改为 backend selector：
 
 ```text
-sm90+  -> hopper backend
-sm80/86 -> ampere backend
-else   -> explicit unsupported error
+sm90      -> hopper backend
+sm80/sm86 -> ampere backend
+else      -> explicit unsupported error
 ```
 
-Keep the public API unchanged. Backend selection should happen under
-`flash_qla.ops.gated_delta_rule.chunk`.
+公开 API 保持不变。backend selection 发生在
+`flash_qla.ops.gated_delta_rule.chunk` 下。
 
-## Stage 3: Migrate Operators One by One
+## Stage 3：逐个迁移算子
 
-Recommended order:
+推荐顺序：
 
-1. Validate shared `chunk_local_cumsum` on Ampere.
-2. Validate shared `group_reduce_vector` on Ampere.
-3. Implement Ampere `kkt_solve`.
-4. Implement Ampere `fused_gdr_h`.
-5. Implement Ampere `fused_gdr_fwd` without CP.
-6. Implement Ampere `fused_gdr_bwd`.
-7. Implement Ampere `get_warmup_chunks`.
-8. Implement Ampere `correct_initial_states`.
-9. `fused_gdr_fwd` with CP
-10. end-to-end `chunk_gated_delta_rule_fwd`
-11. end-to-end `chunk_gated_delta_rule_bwd`
-12. high-level autograd `chunk_gated_delta_rule`
+1. 在 Ampere 上验证 shared `chunk_local_cumsum`。
+2. 在 Ampere 上验证 shared `group_reduce_vector`。
+3. 实现并验证 Ampere `kkt_solve`。
+4. 实现 Ampere `fused_gdr_h`。
+5. 实现 Ampere `fused_gdr_fwd` without CP。
+6. 实现 Ampere `fused_gdr_bwd`。
+7. 实现 Ampere `get_warmup_chunks`。
+8. 实现 Ampere `correct_initial_states`。
+9. `fused_gdr_fwd` with CP。
+10. 端到端 `chunk_gated_delta_rule_fwd`。
+11. 端到端 `chunk_gated_delta_rule_bwd`。
+12. 高层 autograd `chunk_gated_delta_rule`。
 
-This order moves from isolated utilities to stateful fused kernels. It also
-keeps CP until the base forward and backward paths are already reliable.
+这个顺序从 isolated utilities 过渡到 stateful fused kernels，并把 CP 留到 base
+forward/backward path 可靠之后。
 
-For each operator:
+每个算子迁移流程：
 
-1. Add or confirm the operator-level accuracy test.
-2. Add the Ampere implementation stub.
-3. Implement the simplest correct kernel.
-4. Run only that operator's accuracy tests.
-5. Run the dependent higher-level tests.
-6. Only then optimize or proceed to the next operator.
+1. 添加或确认算子级 accuracy test。
+2. 添加 Ampere implementation stub。
+3. 实现最简单的正确 kernel。
+4. 只运行该算子的 accuracy tests。
+5. 运行依赖它的高层 tests。
+6. 只有在 correctness 稳定后再优化或进入下一个算子。
+7. 补充中文算子流程文档，重点记录抽象操作、tile size、shared memory size、
+   fragment/register buffer 和 Hopper/Ampere 差异。
 
-## Ampere Implementation Notes
+## Ampere 实现注意事项
 
-The Hopper kernels use SM90-specific assumptions and scheduling patterns. When
-porting to Ampere, expect to revisit:
+Hopper kernel 使用了 SM90 相关假设和调度模式。迁移到 Ampere 时需要重新评估：
 
 - warpgroup-specialized structure
 - TMA-like data movement assumptions
-- barrier usage and producer/consumer split
-- register pressure and `set_max_nreg` choices
+- barrier usage 和 producer/consumer split
+- register pressure 和 `set_max_nreg` 选择
 - Tensor Core instruction selection
-- shared memory layout and swizzling
+- shared memory layout 和 swizzling
 - `block_DV` selection heuristics
 
-Do not preserve Hopper scheduling patterns mechanically. Preserve math and API
-behavior first, then choose Ampere-appropriate scheduling.
+不要机械保留 Hopper scheduling pattern。先保持 math 和 API behavior，再选择适合
+Ampere 的 schedule。
 
-## Validation Commands
+## 验证命令
 
-Expected command groups after Stage 1:
+Stage 1 之后的预期命令：
 
 ```bash
 python -m pytest tests/op_accuracy/test_cumsum.py
-python -m pytest tests/op_accuracy/test_kkt_solve.py
+python -m pytest tests/op_accuracy/test_group_reduce.py
+FLASH_QLA_OP_BACKEND=ampere python -m pytest tests/op_accuracy/test_kkt_solve.py
 python -m pytest tests/op_accuracy/test_fused_gdr_h.py
 python -m pytest tests/op_accuracy/test_fused_gdr_fwd.py
 python -m pytest tests/op_accuracy/test_fused_gdr_bwd.py
-python -m pytest tests/op_accuracy/test_group_reduce.py
 python -m pytest tests/op_accuracy/test_cp_warmup.py
 python -m pytest tests/op_accuracy/test_cp_correct_h0.py
 ```
 
-Expected end-to-end validation:
+预期端到端验证：
 
 ```bash
 cd tests
@@ -475,53 +468,50 @@ python test_gdr.py --set varlen --num-heads 32
 python test_gdr.py --set product --ref-dtype float32 --num-heads 32
 ```
 
-## Risks
+## 风险
 
-- Existing Hopper tests are end-to-end heavy and do not isolate all kernel
-  contracts.
-- CP behavior depends on heuristics and state correction, so it needs dedicated
-  tests before being ported.
-- The current implementation assumes `K == V == 128` and `chunk_size == 64`.
-  Ampere migration should keep these constraints initially.
-- Performance optimizations should be delayed until each operator has stable
-  accuracy coverage.
+- 现有 Hopper tests 偏端到端，不能隔离所有 kernel contract。
+- CP 行为依赖 heuristic 和 state correction，因此移植前需要 dedicated tests。
+- 当前实现假设 `K == V == 128` 且 `chunk_size == 64`。Ampere 迁移初期保持这些约束。
+- performance optimization 应推迟到每个算子有稳定 accuracy coverage 之后。
 
 ## Milestone Checklist
 
-- [x] Add operator-level shared test case generator.
-- [x] Add shared numerical comparison helper.
-- [x] Add initial accuracy test files for utility operators.
-- [x] Add initial accuracy test files for forward-path kernels.
-- [x] Add initial accuracy test files for backward-path kernels.
-- [x] Add initial accuracy test files for CP helper kernels.
-- [x] Calibrate `chunk_local_cumsum` operator test.
-- [x] Calibrate `group_reduce_vector` operator test.
-- [x] Calibrate `kkt_solve` operator test.
-- [x] Calibrate `fused_gdr_h` operator test.
-- [x] Calibrate `fused_gdr_fwd` without CP operator test.
-- [x] Calibrate `fused_gdr_bwd` operator test.
-- [x] Calibrate `get_warmup_chunks` operator test.
-- [x] Calibrate `correct_initial_states` operator test.
-- [x] Calibrate `fused_gdr_fwd` with CP behavior.
-- [x] Validate `chunk_gated_delta_rule_fwd` end-to-end forward API.
-- [x] Validate `chunk_gated_delta_rule_bwd` end-to-end backward API.
-- [x] Validate `chunk_gated_delta_rule` high-level autograd API.
-- [x] Add backend dispatch for op accuracy tests.
-- [x] Add Ampere backend package skeleton.
-- [x] Add backend selector.
-- [x] Classify `chunk_local_cumsum` as shared utility; no separate Ampere implementation required.
-- [x] Classify `group_reduce_vector` as shared utility; no separate Ampere implementation required.
-- [ ] Validate shared `chunk_local_cumsum` on Ampere.
-- [ ] Validate shared `group_reduce_vector` on Ampere.
-- [ ] Implement Ampere `kkt_solve`.
-- [ ] Implement Ampere `fused_gdr_h`.
-- [ ] Implement Ampere `fused_gdr_fwd` without CP.
-- [ ] Implement Ampere `fused_gdr_bwd`.
-- [ ] Implement Ampere CP helper kernels.
-- [ ] Enable Ampere CP path.
-- [ ] Pass end-to-end forward tests.
-- [ ] Pass end-to-end backward tests.
-- [ ] Run benchmark and begin performance tuning.
+- [x] 添加算子级 shared test case generator。
+- [x] 添加 shared numerical comparison helper。
+- [x] 添加 utility operators 初始 accuracy test 文件。
+- [x] 添加 forward-path kernels 初始 accuracy test 文件。
+- [x] 添加 backward-path kernels 初始 accuracy test 文件。
+- [x] 添加 CP helper kernels 初始 accuracy test 文件。
+- [x] 校准 `chunk_local_cumsum` 算子测试。
+- [x] 校准 `group_reduce_vector` 算子测试。
+- [x] 校准 `kkt_solve` 算子测试。
+- [x] 校准 `fused_gdr_h` 算子测试。
+- [x] 校准 `fused_gdr_fwd` without CP 算子测试。
+- [x] 校准 `fused_gdr_bwd` 算子测试。
+- [x] 校准 `get_warmup_chunks` 算子测试。
+- [x] 校准 `correct_initial_states` 算子测试。
+- [x] 校准 `fused_gdr_fwd` with CP behavior。
+- [x] 验证 `chunk_gated_delta_rule_fwd` 端到端 forward API。
+- [x] 验证 `chunk_gated_delta_rule_bwd` 端到端 backward API。
+- [x] 验证 `chunk_gated_delta_rule` high-level autograd API。
+- [x] 添加 op accuracy tests 的 backend dispatch。
+- [x] 添加 Ampere backend package skeleton。
+- [x] 添加 backend selector。
+- [x] 将 `chunk_local_cumsum` 归类为 shared utility，不需要单独 Ampere 实现。
+- [x] 将 `group_reduce_vector` 归类为 shared utility，不需要单独 Ampere 实现。
+- [x] 添加 `kkt_solve` 中文算子流程文档。
+- [ ] 在 Ampere 上验证 shared `chunk_local_cumsum`。
+- [ ] 在 Ampere 上验证 shared `group_reduce_vector`。
+- [ ] 验证 Ampere `kkt_solve`。
+- [ ] 实现 Ampere `fused_gdr_h`。
+- [ ] 实现 Ampere `fused_gdr_fwd` without CP。
+- [ ] 实现 Ampere `fused_gdr_bwd`。
+- [ ] 实现 Ampere CP helper kernels。
+- [ ] 启用 Ampere CP path。
+- [ ] 通过端到端 forward tests。
+- [ ] 通过端到端 backward tests。
+- [ ] 运行 benchmark 并开始 performance tuning。
 
 codex:
   codex resume 019e771e-86c7-72a1-a100-edcf5314b6fd
