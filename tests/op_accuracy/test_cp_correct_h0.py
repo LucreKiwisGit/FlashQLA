@@ -25,18 +25,27 @@ def correct_h0_ref(raw_h0, ht_buffer, mt_buffer, fallback_mask, seq_map_r2c):
     return out
 
 
+CORRECT_H0_CASES = [
+    ((0, 2, 5), [[False, True, False], [True, False, True], [False, False, True], [True, True, False], [False, True, True]]),
+    ((0, 1, 2, 3), [[False, False, True], [True, False, False], [False, True, False]]),
+    ((0, 3), [[False, True, False], [True, True, True], [False, False, False]]),
+    ((0, 1, 4, 6), [[True, False, True], [False, False, False], [True, True, False], [False, True, True], [True, False, False], [False, False, True]]),
+]
+
+
 @pytest.mark.cuda
 @pytest.mark.parametrize("use_raw_h0", [False, True])
-def test_correct_initial_states(use_raw_h0):
-    torch.manual_seed(321 + int(use_raw_h0))
-    seq_map_r2c = torch.tensor([0, 2, 5], device="cuda", dtype=torch.int32)
+@pytest.mark.parametrize("seq_map_values,fallback_values", CORRECT_H0_CASES)
+def test_correct_initial_states(use_raw_h0, seq_map_values, fallback_values):
+    torch.manual_seed(321 + int(use_raw_h0) + len(seq_map_values) * 10)
+    seq_map_r2c = torch.tensor(seq_map_values, device="cuda", dtype=torch.int32)
     cp_batch_size = int(seq_map_r2c[-1].item())
     num_heads = 3
     K = V = 128
     ht = torch.randn((cp_batch_size, num_heads, K, V), device="cuda", dtype=torch.bfloat16) / 8
     mt = torch.randn((cp_batch_size, num_heads, K, K), device="cuda", dtype=torch.bfloat16) / 32
     fallback = torch.tensor(
-        [[False, True, False], [True, False, True], [False, False, True], [True, True, False], [False, True, True]],
+        fallback_values,
         device="cuda",
         dtype=torch.bool,
     )
@@ -47,4 +56,10 @@ def test_correct_initial_states(use_raw_h0):
     )
     actual = correct_initial_states(raw_h0, ht, mt, fallback, seq_map_r2c)
     expected = correct_h0_ref(raw_h0, ht, mt, fallback, seq_map_r2c)
-    assert_close(actual, expected, f"correct_initial_states[raw_h0={use_raw_h0}]", atol=7e-2, rtol=2e-2)
+    assert_close(
+        actual,
+        expected,
+        f"correct_initial_states[raw_h0={use_raw_h0}, seq_map={seq_map_values}]",
+        atol=1e-4,
+        rtol=1e-3,
+    )
