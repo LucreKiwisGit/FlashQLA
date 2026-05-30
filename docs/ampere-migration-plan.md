@@ -93,10 +93,16 @@ Completed so far:
   - `ampere` backend package skeleton with explicit unimplemented stubs
   - `tests/op_accuracy/backend.py` for running operator accuracy tests against
     a selected backend
+- Reviewed shared utility operators for Ampere migration:
+  - `chunk_local_cumsum` stays in `flash_qla.ops.utils` as a shared TileLang
+    implementation; no separate Ampere package implementation is needed.
+  - `group_reduce_vector` stays in `flash_qla.ops.utils` as a shared TileLang
+    implementation; no separate Ampere package implementation is needed.
 
 In progress:
 
-- First Ampere operator implementation target selection.
+- Validate shared utility operators on Ampere, then start the first
+  architecture-specific target: `kkt_solve`.
 
 Recent git context:
 
@@ -117,9 +123,9 @@ the correctness standard until that operator's calibration is complete.
 
 | Order | Operator | Scope | Current status | Next action |
 | --- | --- | --- | --- | --- |
-| 1 | `chunk_local_cumsum` | Utility | Test generated and calibrated | Use as first Ampere implementation target |
-| 2 | `group_reduce_vector` | Utility | Test generated and calibrated | Use as second Ampere implementation target |
-| 3 | `kkt_solve` | Forward dependency | Test generated and calibrated | Use as self-contained Ampere target after utilities |
+| 1 | `chunk_local_cumsum` | Shared utility | Test generated and calibrated; shared TileLang implementation reviewed | Validate existing shared implementation on Ampere |
+| 2 | `group_reduce_vector` | Shared utility | Test generated and calibrated; shared TileLang implementation reviewed | Validate existing shared implementation on Ampere |
+| 3 | `kkt_solve` | Forward dependency | Test generated and calibrated | First operator requiring an Ampere package implementation |
 | 4 | `fused_gdr_h` | Hidden-state preparation | Base `h` test generated and calibrated | Keep final-state/CP correction coverage in CP-specific tests |
 | 5 | `fused_gdr_fwd` without CP | Main forward fused kernel | Test generated and calibrated | Use as non-CP forward Ampere target |
 | 6 | `fused_gdr_bwd` | Backward fused kernel | Test generated and calibrated | Use after `fused_gdr_h` is stable on Ampere |
@@ -404,14 +410,14 @@ Keep the public API unchanged. Backend selection should happen under
 
 Recommended order:
 
-1. `chunk_local_cumsum`
-2. `group_reduce_vector`
-3. `kkt_solve`
-4. `fused_gdr_h`
-5. `fused_gdr_fwd` without CP
-6. `fused_gdr_bwd`
-7. `get_warmup_chunks`
-8. `correct_initial_states`
+1. Validate shared `chunk_local_cumsum` on Ampere.
+2. Validate shared `group_reduce_vector` on Ampere.
+3. Implement Ampere `kkt_solve`.
+4. Implement Ampere `fused_gdr_h`.
+5. Implement Ampere `fused_gdr_fwd` without CP.
+6. Implement Ampere `fused_gdr_bwd`.
+7. Implement Ampere `get_warmup_chunks`.
+8. Implement Ampere `correct_initial_states`.
 9. `fused_gdr_fwd` with CP
 10. end-to-end `chunk_gated_delta_rule_fwd`
 11. end-to-end `chunk_gated_delta_rule_bwd`
@@ -503,8 +509,10 @@ python test_gdr.py --set product --ref-dtype float32 --num-heads 32
 - [x] Add backend dispatch for op accuracy tests.
 - [x] Add Ampere backend package skeleton.
 - [x] Add backend selector.
-- [ ] Implement Ampere `chunk_local_cumsum`.
-- [ ] Implement Ampere `group_reduce_vector`.
+- [x] Classify `chunk_local_cumsum` as shared utility; no separate Ampere implementation required.
+- [x] Classify `group_reduce_vector` as shared utility; no separate Ampere implementation required.
+- [ ] Validate shared `chunk_local_cumsum` on Ampere.
+- [ ] Validate shared `group_reduce_vector` on Ampere.
 - [ ] Implement Ampere `kkt_solve`.
 - [ ] Implement Ampere `fused_gdr_h`.
 - [ ] Implement Ampere `fused_gdr_fwd` without CP.
