@@ -12,7 +12,7 @@ from .compare import assert_allclose_dict
 @pytest.mark.parametrize("case", STRONG_CASES, ids=lambda c: c.name)
 def test_fused_gdr_fwd(case):
     inputs = make_inputs(case)
-    g, a, w, u = fwd_intermediates(inputs)
+    g, a_ref, a_qla, w, u = fwd_intermediates(inputs)
     h_ref, vn_ref, s_ref = torch_chunk_gdr_fwd(
         k=inputs["k"].to(torch.float32),
         w=w,
@@ -36,7 +36,7 @@ def test_fused_gdr_fwd(case):
         q=inputs["q"],
         k=inputs["k"],
         v=inputs["v"],
-        a=a.to(inputs["q"].dtype),
+        a=a_qla.to(inputs["q"].dtype),
         g=g,
         b=inputs["beta"],
         scale=inputs["scale"],
@@ -50,5 +50,5 @@ def test_fused_gdr_fwd(case):
     assert_allclose_dict(
         {"o": o, "h": h, "final_state": s},
         {"o": o_ref.to(o.dtype), "h": h_ref.to(h.dtype), "final_state": s_ref},
-        overrides={"h": (4e-2, 2e-2), "o": (4e-2, 2e-2), "final_state": (8e-2, 2e-2)},
+        overrides={"h": (8e-3, 4e-3), "o": (3e-3, 8e-3), "final_state": (8e-3, 8e-3)},
     )

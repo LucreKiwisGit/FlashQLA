@@ -49,6 +49,12 @@ PRODUCT_CASES = STRONG_CASES + [
 ]
 
 
+def compact_tensor(tensor: torch.Tensor) -> torch.Tensor:
+    out = torch.empty(tensor.shape, dtype=tensor.dtype, device=tensor.device)
+    out.copy_(tensor)
+    return out
+
+
 def make_inputs(
     case: OpCase,
     *,
@@ -161,17 +167,25 @@ def fwd_intermediates(inputs: dict[str, torch.Tensor | float | None]):
     g_raw = inputs["g"]
     beta = inputs["beta"]
     cu_seqlens = inputs["cu_seqlens"]
-    g = torch_cumsum(g_raw.to(torch.float32), cu_seqlens=cu_seqlens, chunk_size=CHUNK_SIZE)
-    a = torch_solve(
+    g = compact_tensor(
+        torch_cumsum(g_raw.to(torch.float32), cu_seqlens=cu_seqlens, chunk_size=CHUNK_SIZE)
+    )
+    a_ref = torch_solve(
         torch_kkt_fwd(k.to(torch.float32), g, beta.to(torch.float32), cu_seqlens=cu_seqlens),
         cu_seqlens=cu_seqlens,
     )
+    a_ref = compact_tensor(a_ref)
+    a_qla = torch_solve(
+        torch_kkt_fwd(k.to(torch.float32), None, beta.to(torch.float32), cu_seqlens=cu_seqlens),
+        cu_seqlens=cu_seqlens,
+    )
+    a_qla = compact_tensor(a_qla)
     w, u = torch_w_u_fwd(
         k=k.to(torch.float32),
         v=v.to(torch.float32),
         g=g,
         beta=beta.to(torch.float32),
-        A=a,
+        A=a_ref,
         cu_seqlens=cu_seqlens,
     )
-    return g, a, w, u
+    return g, a_ref, a_qla, w, u

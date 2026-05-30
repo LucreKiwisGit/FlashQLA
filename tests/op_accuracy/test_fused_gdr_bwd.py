@@ -20,7 +20,7 @@ NO_GROUP_CASES = [case for case in STRONG_CASES if case.num_k_heads == case.num_
 @pytest.mark.parametrize("case", NO_GROUP_CASES, ids=lambda c: c.name)
 def test_fused_gdr_bwd(case):
     inputs = make_inputs(case)
-    g, a, w, u = fwd_intermediates(inputs)
+    g, a_ref, a_qla, w, u = fwd_intermediates(inputs)
     h, vn, _ = torch_chunk_gdr_fwd(
         k=inputs["k"].to(g.dtype),
         w=w,
@@ -70,7 +70,7 @@ def test_fused_gdr_bwd(case):
         k=inputs["k"].to(g.dtype),
         v=inputs["v"].to(g.dtype),
         beta=inputs["beta"].to(g.dtype),
-        A=a,
+        A=a_ref,
         g=g,
         dw=dw,
         du=dv1,
@@ -82,7 +82,7 @@ def test_fused_gdr_bwd(case):
         q=inputs["q"],
         k=inputs["k"],
         v=inputs["v"],
-        a=a.to(inputs["q"].dtype),
+        a=a_qla.to(inputs["q"].dtype),
         g=g,
         b=inputs["beta"],
         do=inputs["do"],
@@ -103,11 +103,11 @@ def test_fused_gdr_bwd(case):
             "dh0": None if dh0_ref is None else dh0_ref,
         },
         overrides={
-            "dq": (6e-2, 2e-2),
-            "dk": (8e-2, 2e-2),
-            "dv": (4e-2, 2e-2),
-            "dg": (2e-1, 2.5e-2),
-            "db": (8e-2, 2e-2),
-            "dh0": (8e-2, 2e-2),
+            "dq": (1.5e-2, 8e-3),
+            "dk": (2e-2, 8e-3),
+            "dv": (1e-2, 8e-3),
+            "dg": (5e-2, 1e-2),
+            "db": (2e-2, 8e-3),
+            "dh0": (2e-2, 8e-3),
         },
     )

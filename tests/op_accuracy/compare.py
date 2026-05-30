@@ -4,28 +4,28 @@ import torch
 
 
 DEFAULT_ATOL = {
-    torch.float16: 4e-2,
-    torch.bfloat16: 4e-2,
-    torch.float32: 3e-2,
-    torch.float64: 3e-2,
+    torch.float16: 8e-3,
+    torch.bfloat16: 8e-3,
+    torch.float32: 5e-3,
+    torch.float64: 5e-3,
 }
 DEFAULT_RTOL = {
-    torch.float16: 2e-2,
-    torch.bfloat16: 2e-2,
-    torch.float32: 1.5e-2,
-    torch.float64: 1.5e-2,
+    torch.float16: 8e-3,
+    torch.bfloat16: 8e-3,
+    torch.float32: 5e-3,
+    torch.float64: 5e-3,
 }
 STRICT_ATOL = {
-    torch.float16: 2e-2,
-    torch.bfloat16: 2e-2,
-    torch.float32: 1e-2,
-    torch.float64: 1e-2,
+    torch.float16: 4e-3,
+    torch.bfloat16: 4e-3,
+    torch.float32: 2e-3,
+    torch.float64: 2e-3,
 }
 STRICT_RTOL = {
-    torch.float16: 1e-2,
-    torch.bfloat16: 1e-2,
-    torch.float32: 6e-3,
-    torch.float64: 6e-3,
+    torch.float16: 4e-3,
+    torch.bfloat16: 4e-3,
+    torch.float32: 2e-3,
+    torch.float64: 2e-3,
 }
 
 
@@ -44,16 +44,22 @@ def assert_close(
     max_abs = diff.max().item() if diff.numel() else 0.0
     mean_abs = diff.mean().item() if diff.numel() else 0.0
     ref_max = expected_f.abs().max().item() if expected_f.numel() else 0.0
+    rel_max = max_abs / ref_max if ref_max else 0.0
     dtype = actual.dtype
     atol_map = STRICT_ATOL if strict else DEFAULT_ATOL
     rtol_map = STRICT_RTOL if strict else DEFAULT_RTOL
     atol = atol if atol is not None else atol_map.get(dtype, 3e-2)
     rtol = rtol if rtol is not None else rtol_map.get(dtype, 1.5e-2)
     limit = atol + rtol * ref_max
+    # print(
+    #     f"{name}: {rel_max:.4f} = {max_abs:.4f} / {ref_max:.4f} "
+    #     f"(mean={mean_abs:.4f}, limit={limit:.4f}, "
+    #     f"atol={atol:.4f}, rtol={rtol:.4f}, dtype={actual.dtype})"
+    # )
     if max_abs > limit:
         raise AssertionError(
             f"{name} mismatch: max_abs={max_abs:.6g}, mean_abs={mean_abs:.6g}, "
-            f"ref_max={ref_max:.6g}, limit={limit:.6g}, "
+            f"ref_max={ref_max:.6g}, rel_max={rel_max:.6g}, limit={limit:.6g}, "
             f"atol={atol:.6g}, rtol={rtol:.6g}, shape={tuple(actual.shape)}, "
             f"dtype={actual.dtype}"
         )
