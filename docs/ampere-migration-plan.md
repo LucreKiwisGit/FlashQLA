@@ -97,7 +97,7 @@ dispatch 已就位；正在验证 shared utility 和 Ampere `kkt_solve` 初版�
 进行中：
 
 - 在 Ampere 上验证 shared utility operators。
-- 验证 Ampere `kkt_solve` 初版实现。
+- 开始迁移下一个架构相关算子：`fused_gdr_h`。
 
 近期 git 上下文：
 
@@ -120,7 +120,7 @@ dependent validation。不要把初始测试文件直接视为 correctness stand
 | --- | --- | --- | --- | --- |
 | 1 | `chunk_local_cumsum` | Shared utility | 已生成并校准测试；已复查 shared TileLang 实现 | 在 Ampere 上验证现有 shared 实现 |
 | 2 | `group_reduce_vector` | Shared utility | 已生成并校准测试；已复查 shared TileLang 实现 | 在 Ampere 上验证现有 shared 实现 |
-| 3 | `kkt_solve` | Forward dependency | 已生成并校准测试；已添加 Ampere 初版实现 | 用 `FLASH_QLA_OP_BACKEND=ampere` 在 Ampere 上验证 |
+| 3 | `kkt_solve` | Forward dependency | Ampere 初版实现已在 sm86/3090 上验证通过 | 作为 `fused_gdr_h` 的 forward dependency 复用 |
 | 4 | `fused_gdr_h` | Hidden-state preparation | base `h` 测试已生成并校准 | final-state/CP correction 覆盖保留在 CP-specific tests |
 | 5 | `fused_gdr_fwd` without CP | Main forward fused kernel | 测试已生成并校准 | 作为 non-CP forward Ampere target |
 | 6 | `fused_gdr_bwd` | Backward fused kernel | 测试已生成并校准 | 在 `fused_gdr_h` 于 Ampere 稳定后迁移 |
@@ -503,7 +503,7 @@ python test_gdr.py --set product --ref-dtype float32 --num-heads 32
 - [x] 添加 `kkt_solve` 中文算子流程文档。
 - [ ] 在 Ampere 上验证 shared `chunk_local_cumsum`。
 - [ ] 在 Ampere 上验证 shared `group_reduce_vector`。
-- [ ] 验证 Ampere `kkt_solve`。
+- [x] 验证 Ampere `kkt_solve`。
 - [ ] 实现 Ampere `fused_gdr_h`。
 - [ ] 实现 Ampere `fused_gdr_fwd` without CP。
 - [ ] 实现 Ampere `fused_gdr_bwd`。
