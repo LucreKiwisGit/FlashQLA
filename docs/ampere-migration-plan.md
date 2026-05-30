@@ -51,6 +51,64 @@ algorithmic decomposition:
 The migration tests should use this decomposition to create stable correctness
 targets, even when the production kernel remains fused.
 
+## Progress Tracking
+
+Last updated: 2026-05-30.
+
+Current phase: Stage 1 operator accuracy standard construction.
+
+Completed so far:
+
+- Generated the initial `tests/op_accuracy/` suite for all planned operator
+  groups: shared cases, shared comparison helper, utility operators, fused
+  forward-path kernels, fused backward-path kernels, and CP helper kernels.
+- Expanded the common strong case matrix to cover single-token, exact chunk,
+  tail chunk, multi-chunk, multi-batch initial state, grouped heads, random
+  varlen packing, explicit varlen no-h0, explicit varlen tail, dense varlen
+  boundaries, and varlen grouped tail.
+- Calibrated the first two operator tests against the Hopper implementation
+  and PyTorch reference:
+  - `chunk_local_cumsum`
+  - `kkt_solve`
+
+In progress:
+
+- The third operator test calibration is still being repaired. The current
+  local work touches the fused GDR test path and shared forward intermediates,
+  including contiguity handling for `g` and solved `A` before passing them into
+  Hopper fused kernels.
+- Backend dispatch for running the same test against Hopper, Ampere, and pure
+  PyTorch reference is not implemented yet.
+
+Recent git context:
+
+- `33a09e5 Add op accuracy tests`
+- `6c53436 Fix explicit varlen op accuracy inputs`
+- `2b19334 Strengthen op accuracy case coverage`
+- `9966fa3 Align kkt solve test with raw solve semantics`
+- `14d9e28 Expand strong op accuracy coverage`
+
+## Operator Migration Plan
+
+Track every operator through test generation, test calibration, Ampere
+implementation, and dependent validation. Do not treat an initial test file as
+the correctness standard until that operator's calibration is complete.
+
+| Order | Operator | Scope | Current status | Next action |
+| --- | --- | --- | --- | --- |
+| 1 | `chunk_local_cumsum` | Utility | Test generated and calibrated | Use as first Ampere implementation target |
+| 2 | `group_reduce_vector` | Utility | Initial test generated, not calibrated | Calibrate Hopper-vs-reference behavior |
+| 3 | `kkt_solve` | Forward dependency | Test generated and calibrated | Use as self-contained Ampere target after utilities |
+| 4 | `fused_gdr_h` | Hidden-state preparation | Initial test generated; fused path repair in progress | Finish third operator calibration candidate if selected |
+| 5 | `fused_gdr_fwd` without CP | Main forward fused kernel | Initial test generated; fused path repair in progress | Calibrate non-CP fixed and varlen correctness |
+| 6 | `fused_gdr_bwd` | Backward fused kernel | Initial test generated; fused path repair in progress | Calibrate after `fused_gdr_h` is stable |
+| 7 | `get_warmup_chunks` | CP helper | Initial test generated, not calibrated | Calibrate CP warmup mask behavior |
+| 8 | `correct_initial_states` | CP helper | Initial test generated, not calibrated | Calibrate CP initial-state correction behavior |
+| 9 | `fused_gdr_fwd` with CP | CP-enabled forward path | Not ready | Enable only after CP helpers and non-CP forward are stable |
+| 10 | `chunk_gated_delta_rule_fwd` | Public forward API | End-to-end validation pending | Validate after operator forward path is stable |
+| 11 | `chunk_gated_delta_rule_bwd` | Public backward API | End-to-end validation pending | Validate after operator backward path is stable |
+| 12 | `chunk_gated_delta_rule` | Public autograd API | High-level validation pending | Validate after forward and backward APIs pass |
+
 ## Stage 1: Build Operator Accuracy Standards
 
 Create an operator-level test suite before writing Ampere kernels.
@@ -403,12 +461,25 @@ python test_gdr.py --set product --ref-dtype float32 --num-heads 32
 
 ## Milestone Checklist
 
-- [ ] Add operator-level shared test case generator.
-- [ ] Add shared numerical comparison helper.
-- [ ] Add accuracy tests for utility operators.
-- [ ] Add accuracy tests for forward-path kernels.
-- [ ] Add accuracy tests for backward-path kernels.
-- [ ] Add accuracy tests for CP helper kernels.
+- [x] Add operator-level shared test case generator.
+- [x] Add shared numerical comparison helper.
+- [x] Add initial accuracy test files for utility operators.
+- [x] Add initial accuracy test files for forward-path kernels.
+- [x] Add initial accuracy test files for backward-path kernels.
+- [x] Add initial accuracy test files for CP helper kernels.
+- [x] Calibrate `chunk_local_cumsum` operator test.
+- [ ] Calibrate `group_reduce_vector` operator test.
+- [x] Calibrate `kkt_solve` operator test.
+- [ ] Calibrate `fused_gdr_h` operator test.
+- [ ] Calibrate `fused_gdr_fwd` without CP operator test.
+- [ ] Calibrate `fused_gdr_bwd` operator test.
+- [ ] Calibrate `get_warmup_chunks` operator test.
+- [ ] Calibrate `correct_initial_states` operator test.
+- [ ] Calibrate `fused_gdr_fwd` with CP behavior.
+- [ ] Validate `chunk_gated_delta_rule_fwd` end-to-end forward API.
+- [ ] Validate `chunk_gated_delta_rule_bwd` end-to-end backward API.
+- [ ] Validate `chunk_gated_delta_rule` high-level autograd API.
+- [ ] Add backend dispatch for op accuracy tests.
 - [ ] Add Ampere backend package skeleton.
 - [ ] Add backend selector.
 - [ ] Implement Ampere `chunk_local_cumsum`.
@@ -422,4 +493,3 @@ python test_gdr.py --set product --ref-dtype float32 --num-heads 32
 - [ ] Pass end-to-end forward tests.
 - [ ] Pass end-to-end backward tests.
 - [ ] Run benchmark and begin performance tuning.
-
