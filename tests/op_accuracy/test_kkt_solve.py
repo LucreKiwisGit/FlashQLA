@@ -1,9 +1,9 @@
 import pytest
 import torch
 
-from flash_qla.ops.gated_delta_rule.chunk.hopper import kkt_solve
 from ref_gdr import torch_kkt_fwd, torch_solve
 
+from .backend import kkt_solve
 from .cases import CHUNK_SIZE, STRONG_CASES, make_inputs
 from .compare import assert_close
 

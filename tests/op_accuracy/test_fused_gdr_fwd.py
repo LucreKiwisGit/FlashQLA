@@ -1,9 +1,9 @@
 import pytest
 import torch
 
-from flash_qla.ops.gated_delta_rule.chunk.hopper import fused_gdr_fwd
 from ref_gdr import torch_chunk_gdr_fwd, torch_chunk_o_fwd
 
+from .backend import fused_gdr_fwd
 from .cases import CHUNK_SIZE, STRONG_CASES, fwd_intermediates, make_inputs
 from .compare import assert_allclose_dict
 

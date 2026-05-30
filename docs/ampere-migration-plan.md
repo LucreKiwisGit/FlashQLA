@@ -55,8 +55,9 @@ targets, even when the production kernel remains fused.
 
 Last updated: 2026-05-30.
 
-Current phase: Stage 1 operator accuracy standards complete; ready to add the
-Ampere backend skeleton and backend dispatch.
+Current phase: Stage 1 operator accuracy standards complete; backend skeleton
+and backend dispatch are in place. Ready to start Ampere operator
+implementation.
 
 Completed so far:
 
@@ -87,12 +88,15 @@ Completed so far:
   - `test_group_reduce.py`: 8 cases
   - `test_cp_warmup.py`: 7 cases
   - `test_cp_correct_h0.py`: 8 cases
+- Added the backend dispatch framework:
+  - production `chunk` backend selector for Hopper and Ampere
+  - `ampere` backend package skeleton with explicit unimplemented stubs
+  - `tests/op_accuracy/backend.py` for running operator accuracy tests against
+    a selected backend
 
 In progress:
 
-- Backend dispatch for running the same test against Hopper, Ampere, and pure
-  PyTorch reference is not implemented yet.
-- Ampere backend package skeleton has not been added yet.
+- First Ampere operator implementation target selection.
 
 Recent git context:
 
@@ -496,9 +500,9 @@ python test_gdr.py --set product --ref-dtype float32 --num-heads 32
 - [x] Validate `chunk_gated_delta_rule_fwd` end-to-end forward API.
 - [x] Validate `chunk_gated_delta_rule_bwd` end-to-end backward API.
 - [x] Validate `chunk_gated_delta_rule` high-level autograd API.
-- [ ] Add backend dispatch for op accuracy tests.
-- [ ] Add Ampere backend package skeleton.
-- [ ] Add backend selector.
+- [x] Add backend dispatch for op accuracy tests.
+- [x] Add Ampere backend package skeleton.
+- [x] Add backend selector.
 - [ ] Implement Ampere `chunk_local_cumsum`.
 - [ ] Implement Ampere `group_reduce_vector`.
 - [ ] Implement Ampere `kkt_solve`.

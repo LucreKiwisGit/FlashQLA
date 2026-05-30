@@ -8,10 +8,7 @@ import tilelang
 
 from flash_qla.utils import tensor_cache
 
-if tilelang.contrib.nvcc.get_target_compute_version() == "9.0":
-    from .hopper import get_warmup_chunks, fused_gdr_h, correct_initial_states
-else:
-    raise ValueError("FlashQLA now support sm90 only.")
+from .backend import get_warmup_chunks, fused_gdr_h, correct_initial_states
 
 
 MULTI_PROCESSOR_COUNT = torch.cuda.get_device_properties().multi_processor_count

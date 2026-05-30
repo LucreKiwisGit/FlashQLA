@@ -1,8 +1,7 @@
 import pytest
 import torch
 
-from flash_qla.ops.gated_delta_rule.chunk.hopper import correct_initial_states
-
+from .backend import correct_initial_states
 from .compare import assert_close
 
 

@@ -1,8 +1,7 @@
 import pytest
 import torch
 
-from flash_qla.ops.gated_delta_rule.chunk.hopper import get_warmup_chunks
-
+from .backend import get_warmup_chunks
 from .cases import CHUNK_SIZE
 from .compare import assert_close
 

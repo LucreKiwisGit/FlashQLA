@@ -2,15 +2,11 @@
 # Licensed under The MIT License [see LICENSE for details]
 
 import torch
-import tilelang
 
 from flash_qla.utils import l2norm
 from flash_qla.ops.utils import chunk_local_cumsum, group_reduce_vector
 
-if tilelang.contrib.nvcc.get_target_compute_version() == "9.0":
-    from .hopper import fused_gdr_fwd, fused_gdr_bwd, fused_gdr_h, kkt_solve
-else:
-    raise ValueError("FlashQLA now support sm90 only.")
+from .backend import BACKEND_NAME, fused_gdr_fwd, fused_gdr_bwd, fused_gdr_h, kkt_solve
 from .cp_context import intra_card_cp_preprocess
 
 
