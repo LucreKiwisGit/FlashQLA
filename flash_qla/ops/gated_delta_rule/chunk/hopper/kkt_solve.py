@@ -308,6 +308,24 @@ def kkt_solve(
     chunk_size: int = 64,
     cu_seqlens: Optional[torch.LongTensor] = None,
 ):
+    """Build the chunk-local solved KKT tensor used by GDR fused kernels.
+
+    Args:
+        k: Key tensor with shape `[B, T, Hg, K]`. Current kernels require
+            `K == 128`.
+        b: Beta tensor with shape `[B, T, H]`.
+        chunk_size: Number of tokens per chunk. Current kernels require 64.
+        cu_seqlens: Optional flattened-varlen offsets. When provided, inputs
+            are interpreted as packed token tensors with `B == 1`.
+
+    Returns:
+        Solved tensor `A` with shape `[B, T, H, chunk_size]` and dtype matching
+        `k`.
+
+    Notes:
+        `H` may be larger than `Hg`; the TileLang kernel maps value/state heads
+        to q/k heads internally.
+    """
     batch_size, num_tokens, Hg, K = k.shape
     _, _, H = b.shape
     assert K == 128

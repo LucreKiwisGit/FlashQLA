@@ -549,6 +549,33 @@ def fused_gdr_fwd(
     raw_cu_seqlens: torch.LongTensor | None = None,
     chunk_size: int = 64,
 ):
+    """Run the Hopper fused forward kernel for chunked gated delta rule.
+
+    Args:
+        q: Query tensor with shape `[B, T, Hg, K]`.
+        k: Key tensor with shape `[B, T, Hg, K]`.
+        v: Value tensor with shape `[B, T, H, V]`.
+        a: Solved KKT tensor with shape `[B, T, H, 64]`.
+        g: Chunk-local cumulative gate tensor with shape `[B, T, H]`.
+        b: Beta tensor with shape `[B, T, H]`.
+        scale: Optional query/key scale. Defaults to `K ** -0.5`.
+        initial_state: Optional initial recurrent state with shape
+            `[real_B, H, K, V]`.
+        output_final_state: Whether to return the final recurrent state.
+        output_h: Whether to return per-chunk hidden states.
+        output_o: Whether to return the attention output.
+        cu_seqlens: Optional flattened-varlen or CP offsets.
+        cp_seq_map: Optional CP segment-to-raw-sequence map. Passing this
+            enables the CP output final-state path.
+        raw_cu_seqlens: Optional raw sequence offsets used with CP final-state
+            output.
+        chunk_size: Number of tokens per chunk. Current kernels require 64.
+
+    Returns:
+        Tuple `(o, h, final_state)`. `o` has shape `[B, T, H, V]` when
+        requested, `h` has shape `[B, num_chunks, H, K, V]` when requested, and
+        `final_state` has shape `[real_B, H, K, V]` or raw CP batch shape.
+    """
     batch_size, num_tokens, Hg, K = k.shape
     _, _, H, V = v.shape
     scale = scale or K ** (-0.5)

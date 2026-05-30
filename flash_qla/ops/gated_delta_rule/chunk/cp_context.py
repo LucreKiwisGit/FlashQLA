@@ -113,6 +113,27 @@ def intra_card_cp_preprocess(
     raw_cu_seqlens: torch.Tensor,
     warmup_threshold: float = -10.0,
 ):
+    """Prepare metadata and corrected initial states for intra-card CP.
+
+    Args:
+        k: Key tensor with shape `[B, T, Hg, K]`.
+        v: Value tensor with shape `[B, T, H, V]`.
+        a: Solved KKT tensor with shape `[B, T, H, 64]`.
+        g: Chunk-local cumulative gate tensor with shape `[B, T, H]`.
+        b: Beta tensor with shape `[B, T, H]`.
+        raw_h0: Optional raw initial state with shape `[raw_B, H, K, V]`.
+        raw_cu_seqlens: Optional raw sequence offsets. If omitted for
+            single-batch input, a `[0, T]` offset tensor is created.
+        warmup_threshold: Decay threshold forwarded to `get_warmup_chunks`.
+
+    Returns:
+        Tuple `(initial_state, cu_seqlens, cp_seq_map, raw_cu_seqlens)`.
+        When CP is not used, this returns the raw initial state and offsets
+        with `cp_seq_map=None` and `raw_cu_seqlens=None`. When CP is used,
+        `initial_state` is the corrected CP initial state, `cu_seqlens` are CP
+        segment offsets, `cp_seq_map` maps CP segments back to raw sequences,
+        and `raw_cu_seqlens` preserves the original sequence layout.
+    """
     batch_size, num_tokens, num_k_heads, k_head_dim = k.shape
     _, _, num_v_heads, v_head_dim = v.shape
     chunk_size = a.shape[-1]

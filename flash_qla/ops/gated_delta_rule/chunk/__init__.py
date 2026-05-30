@@ -27,6 +27,32 @@ def chunk_gated_delta_rule_fwd(
     output_h: bool = False,
     auto_cp: bool = True,
 ):
+    """Run the decomposed forward path for chunked gated delta rule.
+
+    Args:
+        q: Query tensor with shape `[B, T, Hg, K]`.
+        k: Key tensor with shape `[B, T, Hg, K]`.
+        v: Value tensor with shape `[B, T, H, V]`.
+        g: Gate logits with shape `[B, T, H]`; this wrapper replaces it with
+            the chunk-local cumulative gate used by fused kernels.
+        beta: Delta-rule beta tensor with shape `[B, T, H]`.
+        scale: Optional query/key scale. Defaults to `K ** -0.5` in the fused
+            kernel when omitted.
+        initial_state: Optional initial recurrent state with shape
+            `[real_B, H, K, V]`.
+        cu_seqlens: Optional flattened-varlen offsets. Varlen inputs use
+            `B == 1` and packed token tensors.
+        output_final_state: Whether to return the final recurrent state.
+        output_h: Whether to return per-chunk hidden states.
+        auto_cp: Whether to run intra-card context-parallel preprocessing when
+            the input shape triggers it.
+
+    Returns:
+        Tuple `(g, A, o, h, final_state)`, where `g` is the cumulative gate,
+        `A` is the solved chunk-local KKT tensor, `o` is the forward output,
+        `h` is optional per-chunk state, and `final_state` is optional final
+        recurrent state.
+    """
     g = chunk_local_cumsum(g, chunk_size=64, cu_seqlens=cu_seqlens)
     A = kkt_solve(
         k=k,
@@ -80,6 +106,26 @@ def chunk_gated_delta_rule_bwd(
     initial_state: torch.Tensor | None = None,
     cu_seqlens: torch.LongTensor | None = None,
 ):
+    """Run the decomposed backward path for chunked gated delta rule.
+
+    Args:
+        q: Query tensor saved from forward, shape `[B, T, Hg, K]`.
+        k: Key tensor saved from forward, shape `[B, T, Hg, K]`.
+        v: Value tensor saved from forward, shape `[B, T, H, V]`.
+        g: Chunk-local cumulative gate from forward, shape `[B, T, H]`.
+        beta: Forward beta tensor, shape `[B, T, H]`.
+        A: Solved chunk-local KKT tensor from forward, shape
+            `[B, T, H, 64]`.
+        do: Output gradient with shape `[B, T, H, V]`.
+        dht: Optional final-state gradient with shape `[real_B, H, K, V]`.
+        scale: Optional query/key scale. Defaults to `K ** -0.5`.
+        initial_state: Optional initial recurrent state from forward.
+        cu_seqlens: Optional flattened-varlen offsets.
+
+    Returns:
+        Tuple `(dq, dk, dv, db, dg, dh0)`. When `H > Hg`, `dq` and `dk` are
+        reduced from value/state-head space back to q/k-head space.
+    """
     h, _, _ = fused_gdr_h(
         k=k,
         v=v,
@@ -194,6 +240,33 @@ def chunk_gated_delta_rule(
     cu_seqlens: torch.LongTensor | None = None,
     head_first: bool = False,
 ):
+    """Public autograd API for chunked gated delta rule.
+
+    Args:
+        q: Query tensor with shape `[B, T, Hg, K]`.
+        k: Key tensor with shape `[B, T, Hg, K]`.
+        v: Value tensor with shape `[B, T, H, V]`.
+        g: Gate logits with shape `[B, T, H]`.
+        beta: Delta-rule beta tensor with shape `[B, T, H]`.
+        scale: Optional query/key scale. Defaults to `K ** -0.5`.
+        initial_state: Optional initial recurrent state with shape
+            `[real_B, H, K, V]`.
+        output_final_state: Whether to return the final recurrent state.
+        use_qk_l2norm_in_kernel: If true, normalize q and k before launching
+            kernels.
+        cu_seqlens: Optional flattened-varlen offsets. Varlen mode requires
+            packed token tensors with `B == 1`.
+        head_first: Unsupported; this implementation expects batch-first
+            layout.
+
+    Returns:
+        Tuple `(o, final_state)`, where `o` has shape `[B, T, H, V]` and
+        `final_state` is returned only when requested by `output_final_state`.
+
+    Notes:
+        The current implementation is SM90-only, rejects float32 q/k/v inputs,
+        assumes fused kernels with `K == V == 128`, and uses chunk size 64.
+    """
     assert q.dtype == k.dtype == v.dtype
     assert q.dtype != torch.float32, (
         "ChunkGatedDeltaRuleFunction does not support float32. Please use bfloat16 or float16."

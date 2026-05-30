@@ -73,6 +73,24 @@ def get_warmup_chunks(
     chunk_size: int = 64,
     threshold: float = -10.0,
 ):
+    """Compute CP warmup lengths and fallback flags per sequence/head.
+
+    Args:
+        g: Chunk-local cumulative gate tensor for packed CP tokens, shape
+            `[1, total_T, H]`.
+        cu_seqlens: CP segment offsets with shape `[cp_B + 1]`.
+        ht_mask: Boolean-like mask with shape `[cp_B]` indicating segments
+            that need hidden-state warmup.
+        chunk_size: Number of tokens per chunk. Current kernels require 64.
+        threshold: Cumulative decay threshold used to decide how far warmup
+            must scan.
+
+    Returns:
+        Tuple `(num_warmup_chunks, fallback_mask)`, both shaped `[cp_B, H]`.
+        `num_warmup_chunks` records how many chunks to replay for each
+        segment/head, and `fallback_mask` marks paths that must fall back to
+        the raw initial state handling.
+    """
     batch_size, num_tokens, num_heads = g.shape
     real_batch_size = ht_mask.shape[0]
     assert cu_seqlens.shape[0] == real_batch_size + 1
@@ -271,6 +289,22 @@ def correct_initial_states(
     fallback_mask: torch.Tensor,  # [cp_batch_size, num_v_heads]
     seq_map_r2c: torch.Tensor,  # [raw_batch_size + 1]
 ):
+    """Build corrected initial states for CP-split sequence segments.
+
+    Args:
+        raw_h0: Optional raw initial state with shape
+            `[raw_B, H, K, V]`. When omitted, zero/raw-free initialization is
+            used.
+        ht_buffer: Warmed final-state buffer from `fused_gdr_h`, shape
+            `[cp_B, H, K, V]`.
+        mt_buffer: Final correction buffer from `fused_gdr_h`, shape
+            `[cp_B, H, K, K]`.
+        fallback_mask: Per CP segment/head fallback flags, shape `[cp_B, H]`.
+        seq_map_r2c: Raw-to-CP segment prefix map with shape `[raw_B + 1]`.
+
+    Returns:
+        Corrected CP initial state tensor with shape `[cp_B, H, K, V]`.
+    """
     cp_batch_size = fallback_mask.shape[0]
     _, num_heads, k_head_dim, v_head_dim = ht_buffer.shape
     assert k_head_dim == v_head_dim == 128

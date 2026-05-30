@@ -471,6 +471,30 @@ def fused_gdr_h(
     cu_seqlens: torch.LongTensor | None = None,
     num_warmup_chunks: torch.LongTensor | None = None,
 ):
+    """Prepare per-chunk hidden states and optional final-state buffers.
+
+    Args:
+        k: Key tensor with shape `[B, T, Hg, K]`.
+        v: Value tensor with shape `[B, T, H, V]`.
+        a: Solved KKT tensor with shape `[B, T, H, 64]`.
+        g: Chunk-local cumulative gate tensor with shape `[B, T, H]`.
+        b: Beta tensor with shape `[B, T, H]`.
+        initial_state: Optional initial recurrent state with shape
+            `[real_B, H, K, V]`.
+        output_final_state: Whether to return the final recurrent state and
+            correction buffer.
+        output_h: Whether to return per-chunk hidden states.
+        chunk_size: Number of tokens per chunk. Current kernels require 64.
+        cu_seqlens: Optional flattened-varlen offsets.
+        num_warmup_chunks: Optional CP warmup metadata with shape
+            `[real_B, H]`. Passing this enables the CP preparation path.
+
+    Returns:
+        Tuple `(h, final_state, final_correction)`. `h` has shape
+        `[B, num_chunks, H, K, V]` when requested. `final_state` has shape
+        `[real_B, H, K, V]` when requested. `final_correction` has shape
+        `[real_B, H, K, K]` and is used by CP initial-state correction.
+    """
     batch_size, num_tokens, Hg, K = k.shape
     _, _, H, V = v.shape
     assert K == V == 128

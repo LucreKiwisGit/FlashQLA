@@ -911,6 +911,27 @@ def fused_gdr_bwd(
     cu_seqlens: torch.LongTensor | None = None,
     chunk_size: int = 64,
 ):
+    """Run the Hopper fused backward kernel for chunked gated delta rule.
+
+    Args:
+        q: Query tensor saved from forward, shape `[B, T, Hg, K]`.
+        k: Key tensor saved from forward, shape `[B, T, Hg, K]`.
+        v: Value tensor saved from forward, shape `[B, T, H, V]`.
+        a: Solved KKT tensor from forward, shape `[B, T, H, 64]`.
+        g: Chunk-local cumulative gate from forward, shape `[B, T, H]`.
+        b: Beta tensor from forward, shape `[B, T, H]`.
+        do: Output gradient with shape `[B, T, H, V]`.
+        dht: Optional final-state gradient with shape `[real_B, H, K, V]`.
+        h: Per-chunk hidden states with shape `[B, num_chunks, H, K, V]`.
+        scale: Optional query/key scale. Defaults to `K ** -0.5`.
+        cu_seqlens: Optional flattened-varlen offsets.
+        chunk_size: Number of tokens per chunk. Current kernels require 64.
+
+    Returns:
+        Tuple `(dq, dk, dv, dg, db, dh0)`. Raw `dq` and `dk` are returned in
+        value/state-head space `[B, T, H, K]`; the public backward wrapper
+        reduces them to `[B, T, Hg, K]` when `H > Hg`.
+    """
     batch_size, num_tokens, Hg, K = k.shape
     _, _, H, V = v.shape
     scale = scale or K ** (-0.5)

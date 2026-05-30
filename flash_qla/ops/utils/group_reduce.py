@@ -61,6 +61,17 @@ def group_reduce_vector(
     buffer: torch.Tensor,
     Hg: int,
 ):
+    """Reduce vectors from expanded head space back to grouped q/k heads.
+
+    Args:
+        buffer: Tensor with shape `[B, T, H, K]`, typically `dq` or `dk`
+            produced in value/state-head space by the fused backward kernel.
+        Hg: Target q/k head count. `H` is expected to be divisible by `Hg`.
+
+    Returns:
+        Tensor with shape `[B, T, Hg, K]`, where each output head is the sum of
+        its corresponding `H // Hg` source heads.
+    """
     batch_size, num_tokens, H, K = buffer.shape
 
     result = torch.empty(

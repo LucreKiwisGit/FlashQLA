@@ -134,6 +134,22 @@ def chunk_local_cumsum(
     cu_seqlens: torch.LongTensor | None = None,
     reverse: bool = False,
 ):
+    """Compute a chunk-local cumulative sum over the token axis.
+
+    Args:
+        g: Input tensor with shape `[B, T, H]`. The last dimension must be
+            contiguous.
+        chunk_size: Number of tokens per chunk. Current kernels are used with
+            chunk size 64.
+        cu_seqlens: Optional flattened-varlen offsets. When provided, `g` is
+            interpreted as packed tokens with `B == 1`.
+        reverse: If true, compute the reverse cumulative sum inside each
+            chunk; otherwise compute the forward cumulative sum.
+
+    Returns:
+        Tensor with the same shape and dtype as `g`, where cumulative sums do
+        not cross chunk or sequence boundaries.
+    """
     batch_size, num_tokens, H = g.shape
     assert g.stride(-1) == 1
 
