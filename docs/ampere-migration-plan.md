@@ -52,6 +52,8 @@ fused 形态。
 
 当前阶段：Stage 1 算子级 accuracy 标准已完成；backend skeleton 和 backend
 dispatch 已就位；正在验证 shared utility 和 Ampere `kkt_solve` 初版实现。
+Ampere `fused_gdr_fwd` 初版实现已落地，当前状态是等待 Ampere 机器上的
+TileLang 编译和数值验证。
 
 已完成：
 
@@ -93,11 +95,20 @@ dispatch 已就位；正在验证 shared utility 和 Ampere `kkt_solve` 初版�
   - `docs/op-kernels/kkt-solve.md`
   - 覆盖抽象操作、tile 映射、shared-memory size、fragment buffer、执行阶段、
     Hopper/Ampere schedule 差异。
+- 增加 `fused_gdr_fwd` Ampere 初版实现：
+  - 使用 256 threads、单 shared-memory buffer、按 chunk 串行扫描。
+  - 在 kernel 内组合 `A`、`g` mask 和 `beta`，匹配 Hopper forward 语义。
+  - 使用元素级 `T.Parallel` load 避免 4D global slice 到 3D shared slice 的
+    TileLang lowering 问题。
+- 增加 `fused_gdr_fwd` 详细算子流程文档：
+  - `docs/op-kernels/fused-gdr-fwd.md`
+  - 覆盖抽象操作、tile 映射、shared-memory size、fragment buffer、执行阶段、
+    Hopper/Ampere schedule 差异。
 
 进行中：
 
 - 在 Ampere 上验证 shared utility operators。
-- 开始迁移下一个架构相关算子：`fused_gdr_h`。
+- 在 Ampere 上验证 `fused_gdr_fwd` 初版实现。
 
 近期 git 上下文：
 
@@ -122,7 +133,7 @@ dependent validation。不要把初始测试文件直接视为 correctness stand
 | 2 | `group_reduce_vector` | Shared utility | 已生成并校准测试；已复查 shared TileLang 实现 | 在 Ampere 上验证现有 shared 实现 |
 | 3 | `kkt_solve` | Forward dependency | Ampere 初版实现已在 sm86/3090 上验证通过 | 作为 `fused_gdr_h` 的 forward dependency 复用 |
 | 4 | `fused_gdr_h` | Hidden-state preparation | base `h` 测试已生成并校准 | final-state/CP correction 覆盖保留在 CP-specific tests |
-| 5 | `fused_gdr_fwd` without CP | Main forward fused kernel | 测试已生成并校准 | 作为 non-CP forward Ampere target |
+| 5 | `fused_gdr_fwd` without CP | Main forward fused kernel | Ampere 初版实现和算子流程文档已完成 | 用 `FLASH_QLA_OP_BACKEND=ampere` 在 Ampere 上验证 |
 | 6 | `fused_gdr_bwd` | Backward fused kernel | 测试已生成并校准 | 在 `fused_gdr_h` 于 Ampere 稳定后迁移 |
 | 7 | `get_warmup_chunks` | CP helper | 测试已生成并校准 | 作为 CP helper Ampere target |
 | 8 | `correct_initial_states` | CP helper | 测试已生成并校准 | 作为 CP helper Ampere target |
@@ -505,7 +516,8 @@ python test_gdr.py --set product --ref-dtype float32 --num-heads 32
 - [ ] 在 Ampere 上验证 shared `group_reduce_vector`。
 - [x] 验证 Ampere `kkt_solve`。
 - [ ] 实现 Ampere `fused_gdr_h`。
-- [ ] 实现 Ampere `fused_gdr_fwd` without CP。
+- [x] 实现 Ampere `fused_gdr_fwd` without CP。
+- [ ] 验证 Ampere `fused_gdr_fwd` without CP。
 - [ ] 实现 Ampere `fused_gdr_bwd`。
 - [ ] 实现 Ampere CP helper kernels。
 - [ ] 启用 Ampere CP path。
