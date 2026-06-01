@@ -8,11 +8,11 @@ hidden-state 和 backward kernel 使用。
 对每个逻辑 `(batch, chunk, value_head)` tile，kernel 执行以下操作：
 
 1. 选择对应的 q/k head：`bhg = value_head // (H / Hg)`。
-2. 读取一个 `64 x 128` 的 key tile，记为 `Kc`。
+2. 读取一个 `chunk_size x 128` 的 key tile，记为 `Kc`。
 3. 构造局部 Gram 矩阵：`G = Kc @ Kc^T`。
 4. 使用 beta 做行缩放：`G[i, j] = beta[i] * G[i, j]`。
 5. 构造单位下三角矩阵：`L = I + tril(G, diagonal=-1)`。
-6. 对固定 `64 x 64` tile 执行下三角求解/求逆式变换。
+6. 对固定 `chunk_size x chunk_size` tile 执行下三角求解/求逆式变换。
 7. 写回 `A[batch, token, value_head, local_token]`。
 
 生产 forward 路径传入的是原始 `beta`；gate decay 在后续 fused kernel 内处理。
@@ -41,12 +41,13 @@ S[i, j] = 0                           if i <= j
 
 - `k`: `[B, T, Hg, 128]`，通常为 `bfloat16`。
 - `b`: `[B, T, H]`，通常为 `float32`。
-- `chunk_size`: 固定为 `64`。
+- `chunk_size`: Ampere backend 当前支持 `64` 和 `16`。生产路径仍以 `64` 为默认；
+  `16` 用于 backward 降 shared-memory 的 isolated migration tests。
 - `cu_seqlens`: 可选的 packed-varlen offset。
 
 输出：
 
-- `A`: `[B, T, H, 64]`，dtype 与 `k` 相同。
+- `A`: `[B, T, H, chunk_size]`，dtype 与 `k` 相同。
 
 head 分组：
 
@@ -86,18 +87,19 @@ seq_start = cu_seqlens[batch_idx]
 seq_end = cu_seqlens[batch_idx + 1]
 ```
 
-token tile 固定为：
+token tile：
 
 ```text
-block_S = 64
+block_S = chunk_size
 DK = 128
 ```
 
-因此主 key tile 是 `64 x 128`，求解后的 KKT tile 是 `64 x 64`。
+因此主 key tile 是 `chunk_size x 128`，求解后的 KKT tile 是
+`chunk_size x chunk_size`。
 
 ## 内部 Tile 分解
 
-下三角求解使用固定层级：
+`chunk_size == 64` 路径使用固定层级：
 
 - 4 个对角 `16 x 16` block。
 - 2 个一级 off-diagonal `16 x 16` 乘法。
@@ -117,12 +119,18 @@ kernel 先对每个 `16 x 16` 对角 block 做求解，再组合 off-diagonal bl
 形成 `32 x 32`，最后形成 `64 x 64`。这样避免了通用动态 triangular solver，
 并把实现固定到 `chunk_size == 64` 的专用 tile。
 
+`chunk_size == 16` 路径只包含一个 `16 x 16` 对角 block，不需要一级/二级
+off-diagonal 组合。它复用同一套 forward-substitution 逻辑，直接得到
+`16 x 16` 的 `L^(-1)`。
+
 ## Shared Memory
 
 Ampere 实现保留 Hopper 数学路径中的 shared-memory tile 结构，但移除了 Hopper
 的 producer/consumer staging。
 
-常见配置为 `k.dtype == bfloat16`、`accum_dtype == float32`：
+常见配置为 `k.dtype == bfloat16`、`accum_dtype == float32`。
+
+`chunk_size == 64` 路径：
 
 | Buffer | Shape | Dtype | Bytes | 用途 |
 | --- | --- | --- | ---: | --- |
@@ -150,6 +158,24 @@ bf16 key 场景的 shared memory 总量：
 `a16i_shared` 和 `a16o_shared` 中的 `17` 是 padding stride，用于降低
 shared-memory bank conflict。
 
+`chunk_size == 16` 路径：
+
+| Buffer | Shape | Dtype | Bytes | 用途 |
+| --- | --- | --- | ---: | --- |
+| `k_shared` | `16 x 128` | bf16 | 4,096 | `K @ K^T` 使用的 key tile |
+| `b_shared` | `16` | fp32 | 64 | 当前 value head 的逐 token beta |
+| `a16i_shared` | `17 x 16` | fp32 | 1,088 | 带 padding 的单个 `16 x 16` 对角 block |
+| `a64_shared` | `16 x 16` | bf16 | 512 | store 前的最终求解 tile |
+
+bf16 key 场景的 shared memory 总量：
+
+```text
+(16 * 128 + 16 * 16) * 2
++ (16 + 17 * 16) * 4
+= 5,664 bytes
+= 5.53125 KiB
+```
+
 ## Fragment / Register Buffer
 
 逻辑 fragment buffer：
@@ -166,6 +192,14 @@ shared-memory bank conflict。
 这些是 TileLang fragment，编译器会把它们映射到 program 的寄存器和 local
 storage，而不是 shared memory。
 
+`chunk_size == 16` 路径的主要 fragment 更小：
+
+| Fragment | Shape | Dtype | 逻辑字节数 | 用途 |
+| --- | --- | --- | ---: | --- |
+| `a64_fragment` | `16 x 16` | fp32 | 1,024 | 累积 `K @ K^T` 并构造下三角输入 |
+| `a16i_row` | `16` | fp32 | 64 | `16 x 16` 对角求解中的当前行 |
+| `a16i_sum` | `16` | fp32 | 64 | 对角求解的行更新累加器 |
+
 ## 执行流程
 
 1. 读取 `Kc`。
@@ -177,26 +211,27 @@ storage，而不是 shared memory。
 
 3. 构造局部 Gram 矩阵。
    `T.gemm_v1(k_shared, k_shared, transpose_B=True)` 在 `a64_fragment` 中生成
-   一个 fp32 的 `64 x 64` tile。
+   一个 fp32 的 `chunk_size x chunk_size` tile。
 
 4. 应用 beta 并构造单位下三角矩阵。
    行缩放使用 `b_shared[row]`；上三角清零；对角线覆盖为 1。
    此时逻辑上得到 `L = I + S`，其中 `S` 是 strict-lower KKT 矩阵。
 
-5. 切分为 `16 x 16` 和 `32 x 32` 子块。
+5. `chunk_size == 64` 时切分为 `16 x 16` 和 `32 x 32` 子块。
    对角 block 写入 `a16i_shared`，相邻下三角 block 写入 `a16o_shared`，
    左下 `32 x 32` block 写入 `a32o_shared`。
+   `chunk_size == 16` 时直接把唯一的 `16 x 16` tile 写入 `a16i_shared`。
 
-6. 求解 4 个对角 `16 x 16` block。
+6. 求解 `16 x 16` 对角 block。
    对角循环通过 forward substitution 更新 strict-lower 元素。
 
-7. 组合一级 off-diagonal block。
+7. `chunk_size == 64` 时组合一级 off-diagonal block。
    两组 `16 x 16` 乘法构造每个 `32 x 32` group 内的左下 block。
 
-8. 组合二级 `32 x 32` block。
+8. `chunk_size == 64` 时组合二级 `32 x 32` block。
    两个 `32 x 32` GEMM 把下半部分和上半部分组合起来。
 
-9. 重构 `64 x 64` 求解 tile。
+9. 重构求解 tile。
    对角和 off-diagonal 结果写入 `a64_shared`；右上区域置零。
    重构后的 tile 语义是 `L^(-1) = (I + S)^(-1)`。
 
@@ -227,12 +262,12 @@ Ampere 实现保留相同数学 tile 分解，但使用更保守的单阶段 sch
 
 固定 batch：
 
-- `num_chunks = B * ceil(T / 64)`。
+- `num_chunks = B * ceil(T / chunk_size)`。
 - tail chunk 中超过 `T` 的 beta 置零，只写有效行。
 
 varlen：
 
-- `prepare_chunk_indices(cu_seqlens, 64)` 把每个 flattened chunk 映射到
+- `prepare_chunk_indices(cu_seqlens, chunk_size)` 把每个 flattened chunk 映射到
   `(raw_batch, local_chunk)`。
 - `seq_start` 和 `seq_end` 保证 packed sequence 之间不会互相越界。
 - 数据张量仍保持 `B == 1` 的 packed layout。
@@ -255,4 +290,5 @@ FLASH_QLA_OP_BACKEND=ampere /root/miniconda3/bin/python -m pytest -q tests/op_ac
 当前状态：
 
 - 本地静态 Python compile 已通过。
-- sm86/3090 上的 CUDA 编译和数值验证已通过。
+- `chunk_size == 64` 已在 sm86/3090 上通过 CUDA 编译和数值验证。
+- `chunk_size == 16` 已完成实现和测试覆盖，等待 sm86/3090 上验证。

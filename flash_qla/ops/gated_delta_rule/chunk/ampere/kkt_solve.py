@@ -35,6 +35,7 @@ def tilelang_kkt_solve(
     k_shape = (data_batch_size, num_tokens, Hg, DK)
     a_shape = (data_batch_size, num_tokens, H, chunk_size)
     b_shape = (data_batch_size, num_tokens, H)
+    num_threads = 32 if chunk_size == 16 else 128
 
     @T.macro
     def kernel_body(
@@ -54,28 +55,6 @@ def tilelang_kkt_solve(
         k_shared = T.alloc_shared((block_S, DK), dtype=qkva_dtype)
         b_shared = T.alloc_shared((block_S), dtype=accum_dtype, scope="shared")
         a64_fragment = T.alloc_fragment((block_S, block_S), dtype=accum_dtype)
-
-        a16i_row = T.alloc_fragment((4, 16), dtype=accum_dtype)
-        a16i_sum = T.alloc_fragment((4, 16), dtype=accum_dtype)
-
-        a16i_shared = T.alloc_shared((4, 17, 16), dtype=accum_dtype)
-        a16o_shared = T.alloc_shared((2, 17, 16), dtype=accum_dtype)
-        a16o_fragment = T.alloc_fragment((2, 16, 16), dtype=accum_dtype)
-
-        a32i_fragment = T.alloc_fragment((2, 32, 32), dtype=accum_dtype)
-        a32i0_shared = T.alloc_shared((32, 32), dtype=accum_dtype)
-        a32i1_shared = T.alloc_shared((32, 32), dtype=accum_dtype)
-        a32o_shared = T.alloc_shared((32, 32), dtype=accum_dtype)
-        a32o_fragment = T.alloc_fragment((32, 32), dtype=accum_dtype)
-
-        a64_shared = T.alloc_shared((block_S, block_S), dtype=qkva_dtype)
-
-        T.annotate_layout(
-            {
-                a16i_shared: tilelang.layout.make_linear_layout(a16i_shared),
-                a16o_shared: tilelang.layout.make_linear_layout(a16o_shared),
-            }
-        )
 
         # Ampere keeps this as a single-stage kernel. The Hopper implementation
         # overlaps K load, solve, and store with named barriers and register
@@ -106,81 +85,133 @@ def tilelang_kkt_solve(
             elif j_s == j_t:
                 a64_fragment[j_s, j_t] = 1
 
-        # Prepare inversion input
-        for j_s, j_t in T.Parallel(block_S, block_S):
-            if j_s >= 32 and j_t < 32:
-                a32o_shared[j_s - 32, j_t] = -a64_fragment[j_s, j_t]
-            elif (j_s // 16) == (j_t // 16) + 1:
-                a16o_shared[j_s // 32, j_s % 16, j_t % 16] = -a64_fragment[
-                    j_s, j_t
-                ]
-            elif (j_s // 16) == (j_t // 16):
-                a16i_shared[j_s // 16, j_s % 16, j_t % 16] = a64_fragment[j_s, j_t]
+        if chunk_size == 16:
+            a16i_row = T.alloc_fragment((16), dtype=accum_dtype)
+            a16i_sum = T.alloc_fragment((16), dtype=accum_dtype)
+            a16i_shared = T.alloc_shared((17, 16), dtype=accum_dtype)
+            a64_shared = T.alloc_shared((block_S, block_S), dtype=qkva_dtype)
 
-        # Diagonal 4x16x16
-        T.clear(a16i_row)
-        for k_s in T.unroll(1, 16):
-            for j_s, k_t in T.Parallel(4, 16):
-                if k_t < k_s:
-                    a16i_row[j_s, k_t] = a16i_shared[j_s, k_s, k_t]
-            T.clear(a16i_sum)
-            for k_r in T.unroll(k_s):
+            T.annotate_layout(
+                {
+                    a16i_shared: tilelang.layout.make_linear_layout(a16i_shared),
+                }
+            )
+
+            T.copy(a64_fragment, a16i_shared[0:16, 0:16])
+
+            # Diagonal 1x16x16
+            T.clear(a16i_row)
+            for k_s in T.unroll(1, 16):
+                for k_t in T.Parallel(16):
+                    if k_t < k_s:
+                        a16i_row[k_t] = a16i_shared[k_s, k_t]
+                T.clear(a16i_sum)
+                for k_r in T.unroll(k_s):
+                    for k_t in T.Parallel(16):
+                        a16i_sum[k_t] -= a16i_shared[k_r, k_t] * a16i_row[k_r]
+                for k_t in T.Parallel(16):
+                    if k_t < k_s:
+                        a16i_shared[k_s, k_t] = a16i_sum[k_t]
+
+            T.copy(a16i_shared[0:16, 0:16], a64_shared)
+        else:
+            a16i_row = T.alloc_fragment((4, 16), dtype=accum_dtype)
+            a16i_sum = T.alloc_fragment((4, 16), dtype=accum_dtype)
+
+            a16i_shared = T.alloc_shared((4, 17, 16), dtype=accum_dtype)
+            a16o_shared = T.alloc_shared((2, 17, 16), dtype=accum_dtype)
+            a16o_fragment = T.alloc_fragment((2, 16, 16), dtype=accum_dtype)
+
+            a32i_fragment = T.alloc_fragment((2, 32, 32), dtype=accum_dtype)
+            a32i0_shared = T.alloc_shared((32, 32), dtype=accum_dtype)
+            a32i1_shared = T.alloc_shared((32, 32), dtype=accum_dtype)
+            a32o_shared = T.alloc_shared((32, 32), dtype=accum_dtype)
+            a32o_fragment = T.alloc_fragment((32, 32), dtype=accum_dtype)
+
+            a64_shared = T.alloc_shared((block_S, block_S), dtype=qkva_dtype)
+
+            T.annotate_layout(
+                {
+                    a16i_shared: tilelang.layout.make_linear_layout(a16i_shared),
+                    a16o_shared: tilelang.layout.make_linear_layout(a16o_shared),
+                }
+            )
+
+            # Prepare inversion input
+            for j_s, j_t in T.Parallel(block_S, block_S):
+                if j_s >= 32 and j_t < 32:
+                    a32o_shared[j_s - 32, j_t] = -a64_fragment[j_s, j_t]
+                elif (j_s // 16) == (j_t // 16) + 1:
+                    a16o_shared[j_s // 32, j_s % 16, j_t % 16] = -a64_fragment[
+                        j_s, j_t
+                    ]
+                elif (j_s // 16) == (j_t // 16):
+                    a16i_shared[j_s // 16, j_s % 16, j_t % 16] = a64_fragment[j_s, j_t]
+
+            # Diagonal 4x16x16
+            T.clear(a16i_row)
+            for k_s in T.unroll(1, 16):
                 for j_s, k_t in T.Parallel(4, 16):
-                    a16i_sum[j_s, k_t] -= (
-                        a16i_shared[j_s, k_r, k_t] * a16i_row[j_s, k_r]
+                    if k_t < k_s:
+                        a16i_row[j_s, k_t] = a16i_shared[j_s, k_s, k_t]
+                T.clear(a16i_sum)
+                for k_r in T.unroll(k_s):
+                    for j_s, k_t in T.Parallel(4, 16):
+                        a16i_sum[j_s, k_t] -= (
+                            a16i_shared[j_s, k_r, k_t] * a16i_row[j_s, k_r]
+                        )
+                for j_s, k_t in T.Parallel(4, 16):
+                    if k_t < k_s:
+                        a16i_shared[j_s, k_s, k_t] = a16i_sum[j_s, k_t]
+
+            # First level 2x16x16
+            T.clear(a16o_fragment)
+            for k_r in T.unroll(16):
+                for j_s, k_s, k_t in T.Parallel(2, 16, 16):
+                    a16o_fragment[j_s, k_s, k_t] += (
+                        a16i_shared[j_s * 2 + 1, k_s, k_r]
+                        * a16o_shared[j_s, k_r, k_t]
                     )
-            for j_s, k_t in T.Parallel(4, 16):
-                if k_t < k_s:
-                    a16i_shared[j_s, k_s, k_t] = a16i_sum[j_s, k_t]
-
-        # First level 2x16x16
-        T.clear(a16o_fragment)
-        for k_r in T.unroll(16):
             for j_s, k_s, k_t in T.Parallel(2, 16, 16):
-                a16o_fragment[j_s, k_s, k_t] += (
-                    a16i_shared[j_s * 2 + 1, k_s, k_r]
-                    * a16o_shared[j_s, k_r, k_t]
-                )
-        for j_s, k_s, k_t in T.Parallel(2, 16, 16):
-            a16o_shared[j_s, k_t, k_s] = a16o_fragment[j_s, k_s, k_t]
-        T.clear(a16o_fragment)
-        for k_r in T.unroll(16):
-            for j_s, k_s, k_t in T.Parallel(2, 16, 16):
-                a16o_fragment[j_s, k_s, k_t] += (
-                    a16o_shared[j_s, k_r, k_s] * a16i_shared[j_s * 2, k_r, k_t]
-                )
-        T.copy(a16o_fragment, a16o_shared[:, 0:16, 0:16])
+                a16o_shared[j_s, k_t, k_s] = a16o_fragment[j_s, k_s, k_t]
+            T.clear(a16o_fragment)
+            for k_r in T.unroll(16):
+                for j_s, k_s, k_t in T.Parallel(2, 16, 16):
+                    a16o_fragment[j_s, k_s, k_t] += (
+                        a16o_shared[j_s, k_r, k_s] * a16i_shared[j_s * 2, k_r, k_t]
+                    )
+            T.copy(a16o_fragment, a16o_shared[:, 0:16, 0:16])
 
-        # Second level 1x32x32
-        for j_s, k_s, k_t in T.Parallel(2, 32, 32):
-            if k_s < 16 and k_t >= 16:
-                a32i_fragment[j_s, k_s, k_t] = 0
-        for j_s, k_s, k_t in T.Parallel(2, 32, 32):
-            if k_s >= 16 and k_t < 16:
-                a32i_fragment[j_s, k_s, k_t] = a16o_shared[j_s, k_s - 16, k_t]
-        for j_s, k_s, k_t in T.Parallel(2, 32, 32):
-            if k_s // 16 == k_t // 16:
-                a32i_fragment[j_s, k_s, k_t] = a16i_shared[
-                    j_s * 2 + k_s // 16, k_s % 16, k_t % 16
+            # Second level 1x32x32
+            for j_s, k_s, k_t in T.Parallel(2, 32, 32):
+                if k_s < 16 and k_t >= 16:
+                    a32i_fragment[j_s, k_s, k_t] = 0
+            for j_s, k_s, k_t in T.Parallel(2, 32, 32):
+                if k_s >= 16 and k_t < 16:
+                    a32i_fragment[j_s, k_s, k_t] = a16o_shared[j_s, k_s - 16, k_t]
+            for j_s, k_s, k_t in T.Parallel(2, 32, 32):
+                if k_s // 16 == k_t // 16:
+                    a32i_fragment[j_s, k_s, k_t] = a16i_shared[
+                        j_s * 2 + k_s // 16, k_s % 16, k_t % 16
+                    ]
+            for j_s, k_s, k_t in T.Parallel(2, 32, 32):
+                if j_s == 0:
+                    a32i0_shared[k_s, k_t] = a32i_fragment[j_s, k_s, k_t]
+                else:
+                    a32i1_shared[k_s, k_t] = a32i_fragment[j_s, k_s, k_t]
+            T.gemm_v1(a32i1_shared, a32o_shared, a32o_fragment, clear_accum=True)
+            T.copy(a32o_fragment, a32o_shared)
+            T.gemm_v1(a32o_shared, a32i0_shared, a32o_fragment, clear_accum=True)
+
+            # Combine inversion output
+            for j_s, k_s, k_t in T.Parallel(2, 32, 32):
+                a64_shared[j_s * 32 + k_s, j_s * 32 + k_t] = a32i_fragment[
+                    j_s, k_s, k_t
                 ]
-        for j_s, k_s, k_t in T.Parallel(2, 32, 32):
-            if j_s == 0:
-                a32i0_shared[k_s, k_t] = a32i_fragment[j_s, k_s, k_t]
-            else:
-                a32i1_shared[k_s, k_t] = a32i_fragment[j_s, k_s, k_t]
-        T.gemm_v1(a32i1_shared, a32o_shared, a32o_fragment, clear_accum=True)
-        T.copy(a32o_fragment, a32o_shared)
-        T.gemm_v1(a32o_shared, a32i0_shared, a32o_fragment, clear_accum=True)
-
-        # Combine inversion output
-        for j_s, k_s, k_t in T.Parallel(2, 32, 32):
-            a64_shared[j_s * 32 + k_s, j_s * 32 + k_t] = a32i_fragment[
-                j_s, k_s, k_t
-            ]
-        for k_s, k_t in T.Parallel(32, 32):
-            a64_shared[32 + k_s, k_t] = a32o_fragment[k_s, k_t]
-        for k_s, k_t in T.Parallel(32, 32):
-            a64_shared[k_s, 32 + k_t] = 0
+            for k_s, k_t in T.Parallel(32, 32):
+                a64_shared[32 + k_s, k_t] = a32o_fragment[k_s, k_t]
+            for k_s, k_t in T.Parallel(32, 32):
+                a64_shared[k_s, 32 + k_t] = 0
 
         # Save A
         if right <= seq_end_idx:
@@ -200,7 +231,7 @@ def tilelang_kkt_solve(
             chunk_indices: T.Tensor([num_chunks, 2], dtype=seqlen_dtype),
             a: T.Tensor(a_shape, dtype=qkva_dtype),
         ):
-            with T.Kernel(num_chunks * H, threads=128) as (bch,):
+            with T.Kernel(num_chunks * H, threads=num_threads) as (bch,):
                 bc, bh = bch // H, bch % H
                 bhg = bh // (H // Hg)
 
@@ -236,7 +267,7 @@ def tilelang_kkt_solve(
             a: T.Tensor(a_shape, dtype=qkva_dtype),
             num_chunks: T.int32,
         ):
-            with T.Kernel(num_chunks * H, threads=128) as (bch,):
+            with T.Kernel(num_chunks * H, threads=num_threads) as (bch,):
                 bc, bh = bch // H, bch % H
                 bhg = bh // (H // Hg)
 
@@ -276,7 +307,7 @@ def kkt_solve(
     batch_size, num_tokens, Hg, K = k.shape
     _, _, H = b.shape
     assert K == 128
-    assert chunk_size == 64
+    assert chunk_size in (16, 64)
 
     if cu_seqlens is None:
         num_chunks = batch_size * tilelang.cdiv(num_tokens, chunk_size)
