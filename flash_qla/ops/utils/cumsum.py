@@ -139,8 +139,9 @@ def chunk_local_cumsum(
     Args:
         g: Input tensor with shape `[B, T, H]`. The last dimension must be
             contiguous.
-        chunk_size: Number of tokens per chunk. Current kernels are used with
-            chunk size 64.
+        chunk_size: Number of tokens per chunk. The kernel is specialized for
+            the value passed here; production GDR paths currently use 64, while
+            Ampere migration tests may also cover smaller values such as 16, 32.
         cu_seqlens: Optional flattened-varlen offsets. When provided, `g` is
             interpreted as packed tokens with `B == 1`.
         reverse: If true, compute the reverse cumulative sum inside each
