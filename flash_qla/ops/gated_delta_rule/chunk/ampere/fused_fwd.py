@@ -69,6 +69,7 @@ def tilelang_fused_chunk_gdr_fwd(
         h_shape = (batch_size, num_chunks, H, DK, DV)
     h0_shape = (batch_size, H, DK, DV)
     ht_shape = (raw_batch_size, H, DK, DV)
+    num_threads = 32 if chunk_size == 16 else 256
 
     @T.prim_func
     def tilelang_fused_chunk_gdr_fwd_kernel(
@@ -87,7 +88,9 @@ def tilelang_fused_chunk_gdr_fwd(
         h: T.Tensor(h_shape, dtype=h_dtype),
         ht: T.Tensor(ht_shape, dtype=ht_dtype),
     ):
-        with T.Kernel(T.ceildiv(DV, block_DV) * batch_size * H, threads=256) as (bbhv,):
+        with T.Kernel(
+            T.ceildiv(DV, block_DV) * batch_size * H, threads=num_threads
+        ) as (bbhv,):
             bbh, bv = bbhv // T.ceildiv(DV, block_DV), bbhv % T.ceildiv(DV, block_DV)
             bb, bh = bbh // H, bbh % H
             bhg = bh // (H // Hg)
@@ -304,7 +307,7 @@ def fused_gdr_fwd(
         q: Query tensor with shape `[B, T, Hg, K]`.
         k: Key tensor with shape `[B, T, Hg, K]`.
         v: Value tensor with shape `[B, T, H, V]`.
-        a: Solved KKT tensor with shape `[B, T, H, 64]`.
+        a: Solved KKT tensor with shape `[B, T, H, chunk_size]`.
         g: Chunk-local cumulative gate tensor with shape `[B, T, H]`.
         b: Beta tensor with shape `[B, T, H]`.
         scale: Optional query/key scale. Defaults to `K ** -0.5`.
@@ -318,7 +321,8 @@ def fused_gdr_fwd(
             enables the CP output final-state path.
         raw_cu_seqlens: Optional raw sequence offsets used with CP final-state
             output.
-        chunk_size: Number of tokens per chunk. Current kernels require 64.
+        chunk_size: Number of tokens per chunk. Ampere backend currently
+            supports 64 and 16 for isolated migration tests.
 
     Returns:
         Tuple `(o, h, final_state)`. `o` has shape `[B, T, H, V]` when
@@ -329,7 +333,7 @@ def fused_gdr_fwd(
     _, _, H, V = v.shape
     scale = scale or K ** (-0.5)
     assert K == V == 128
-    assert chunk_size == 64
+    assert chunk_size in (16, 64)
 
     if cu_seqlens is None:
         real_batch_size = batch_size

@@ -3,7 +3,7 @@
 ## 抽象操作
 
 `fused_gdr_fwd` 是 chunked gated delta rule 的主 forward fused kernel。它以
-`chunk_size == 64` 为基本时间块，在每个 `(batch/segment, value_head, value_dim_tile)`
+`chunk_size` 为基本时间块，在每个 `(batch/segment, value_head, value_dim_tile)`
 program 内串行扫描该 sequence 的所有 chunks，并维护一个 recurrent state `S`。
 
 对每个 chunk，kernel 完成以下抽象操作：
@@ -35,7 +35,7 @@ mask。`g` mask 和 `beta` 是在本 fused kernel 内通过 `Ag = G * A * beta_j
 - `q`: `[B, T, Hg, 128]`
 - `k`: `[B, T, Hg, 128]`
 - `v`: `[B, T, H, 128]`
-- `a`: `[B, T, H, 64]`
+- `a`: `[B, T, H, chunk_size]`
 - `g`: `[B, T, H]`，chunk-local cumulative gate
 - `b`: `[B, T, H]`，beta
 - `initial_state`: 可选 `[real_B, H, 128, 128]`
@@ -52,7 +52,8 @@ mask。`g` mask 和 `beta` 是在本 fused kernel 内通过 `Ag = G * A * beta_j
 约束：
 
 - `DK == DV == 128`
-- `chunk_size == 64`
+- Ampere backend 当前支持 `chunk_size in {64, 16}`。生产路径仍以 `64` 为默认；
+  `16` 用于 backward 降 shared-memory 迁移中的 isolated forward/h/bwd tests。
 - `H` 可以大于 `Hg`，通过 `bhg = bh // (H // Hg)` 将 value/state head 映射到
   q/k head。
 
@@ -63,7 +64,7 @@ mask。`g` mask 和 `beta` 是在本 fused kernel 内通过 `Ag = G * A * beta_j
 
 ```text
 grid = ceil(DV / block_DV) * batch_size * H
-threads = 256
+threads = 256 if chunk_size == 64 else 32
 ```
 
 program id 映射：
@@ -98,7 +99,7 @@ chunk_start_idx = chunk_offsets[bb]
 tile 参数：
 
 ```text
-block_S = 64
+block_S = chunk_size
 DK = 128
 block_DV in {32, 64, 128}
 ```
@@ -109,6 +110,8 @@ block_DV in {32, 64, 128}
 
 当前 Ampere 实现使用单 buffer，不再保留 Hopper 的 ping-pong 双 buffer。以下按
 `q/k/v/a/h/o` 为 bf16、`accum_dtype` 为 fp32 估算。
+
+下表先按 `chunk_size == 64` 展开：
 
 | Buffer | Shape | Dtype | block_DV=128 | block_DV=64 | block_DV=32 | 用途 |
 | --- | --- | --- | ---: | ---: | ---: | --- |
@@ -142,6 +145,23 @@ block_DV=64 :  91,136 bytes，约  89.00 KiB
 block_DV=32 :  70,656 bytes，约  69.00 KiB
 ```
 
+如果 `chunk_size == 16`，同一 shared buffer 集合的估算为：
+
+```text
+固定部分:
+q_shared + k_shared + a_shared + g_shared + b_shared
++ p_shared + g_exp_shared + g_rev_exp_shared
+= 9,408 bytes
+
+与 block_DV 相关部分:
+v_shared + h_shared + vd_shared + vn_shared
+= 320 * block_DV bytes
+
+block_DV=128: 50,368 bytes，约 49.19 KiB
+block_DV=64 : 29,888 bytes，约 29.19 KiB
+block_DV=32 : 19,648 bytes，约 19.19 KiB
+```
+
 相比 Hopper 双 buffer 版本，这个实现显著降低了 shared memory footprint。对
 3090/sm86 更现实的配置通常是 `block_DV=32` 或 `64`。
 
@@ -152,12 +172,12 @@ block_DV=32 :  70,656 bytes，约  69.00 KiB
 | Fragment | Shape | Dtype | 逻辑字节数 (`block_DV=128`) | 用途 |
 | --- | --- | --- | ---: | --- |
 | `h_fragment` | `128 x block_DV` | fp32 | 65,536 | program 私有 recurrent state |
-| `o_fragment` | `64 x block_DV` | fp32 | 32,768 | 当前 chunk 输出累加 |
-| `v_fragment` | `64 x block_DV` | fp32 | 32,768 | `Vd` / `Vn` 计算中间量 |
-| `u_fragment` | `64 x block_DV` | fp32 | 32,768 | `U = K @ S` 和 `W = V - exp(g) * U` |
-| `p_fragment` | `64 x 64` | fp32 | 16,384 | `P = Q @ K^T` |
-| `a_fragment` | `64 x 64` | fp32 | 16,384 | `Ag = G * A * beta` |
-| `g_fragment` | `64 x 64` | fp32 | 16,384 | chunk 内 gate decay matrix |
+| `o_fragment` | `block_S x block_DV` | fp32 | 32,768 | 当前 chunk 输出累加 |
+| `v_fragment` | `block_S x block_DV` | fp32 | 32,768 | `Vd` / `Vn` 计算中间量 |
+| `u_fragment` | `block_S x block_DV` | fp32 | 32,768 | `U = K @ S` 和 `W = V - exp(g) * U` |
+| `p_fragment` | `block_S x block_S` | fp32 | 16,384 | `P = Q @ K^T` |
+| `a_fragment` | `block_S x block_S` | fp32 | 16,384 | `Ag = G * A * beta` |
+| `g_fragment` | `block_S x block_S` | fp32 | 16,384 | chunk 内 gate decay matrix |
 | `g_last_local` | `1` | fp32 | 4 | 当前 chunk 的 `exp(g_last)` |
 
 这些是 TileLang fragment/local buffer，主要映射到寄存器或 local storage。实际寄存器压力会随
@@ -305,6 +325,8 @@ Hopper 版本：
 当前 Ampere 版本：
 
 - 256 threads。
+- `chunk_size == 16` 时使用 32 threads / 1 warp，避免小 `16 x 16` GEMM tile 在
+  TileLang lowering 中被按 4 warps 分解。
 - 单 buffer。
 - 单 program 内按 chunk 串行执行完整 forward 流程。
 - 使用 `T.sync_threads()` 做阶段同步。
@@ -328,4 +350,5 @@ FLASH_QLA_OP_BACKEND=ampere /root/miniconda3/bin/python -m pytest -q tests/op_ac
 
 - 已完成当前 Ampere 实现文档同步。
 - 本地静态 Python compile 已通过。
-- CUDA 编译和数值验证等待在 Ampere 机器上执行。
+- `chunk_size == 64` CUDA 编译和数值验证等待在 Ampere 机器上执行。
+- `chunk_size == 16` 已完成 isolated op accuracy 覆盖，等待 Ampere 机器验证。
