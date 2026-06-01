@@ -484,6 +484,55 @@ chunk_size=16:  96,640 bytes = 94.375 KiB
 功能验证。后续如果要继续压缩 shared memory，应优先分析 `tmp_shared_*`、`h_shared`
 和 `tmp_shared_4_1` 的生命周期复用，或引入 value-dimension tiling。
 
+截至当前进度，除 Ampere CP path enable 外，Ampere backend 的 shared utilities、
+KKT、non-CP forward、hidden-state preparation、backward 和 decomposed public
+forward/backward API 均已支持并完成验证。
+
+#### `chunk_size=16` 适配过程
+
+适配顺序按依赖链从小算子到 public API 推进，避免某个 kernel 单独切到 16 后与
+上游生成的 `g/A/h` chunk 契约不一致。
+
+1. 扩展 shared utility 和 reference：
+   - `chunk_local_cumsum` 已有 `chunk_size` 参数，测试扩展到 `64/16`。
+   - `tests/ref_gdr.py` 中所有依赖 chunk 切分的 helper 统一透传 `chunk_size`，
+     包括 `torch_w_u_fwd` 的 `A = pad_and_reshape(..., chunk_size=chunk_size)`、
+     backward reference 的 `torch_chunk_dv_bwd`、`torch_chunk_gdr_bwd`、
+     `torch_chunk_dqkwg_bwd` 和 reverse `torch_cumsum(dg)`。
+2. 扩展 `kkt_solve`：
+   - wrapper 从 `chunk_size == 64` 放开到 `{64, 16}`。
+   - `chunk_size=16` 使用 `32` threads / 1 warp，避免 TileLang 对 `16 x 16`
+     solve tile lowering 时出现 `m_warp * n_warp != num_warps`。
+   - 输出契约从 `[B, T, H, 64]` 扩展为 `[B, T, H, chunk_size]`。
+3. 扩展 forward 依赖：
+   - `fused_gdr_fwd` 和 `fused_gdr_h` wrapper 放开 `{64, 16}`，所有 `A` shape
+     改为 `[B, T, H, chunk_size]`。
+   - op accuracy tests 不再使用固定 64 的中间量，而是通过
+     `fwd_intermediates(inputs, chunk_size)` 生成一致的 `g/a_ref/a_qla/w/u`。
+   - `fused_gdr_h` 的 CP correction staging 在 `chunk_size=16` 时不能继续把
+     `z_shared_*` 复用到 `a_shared`，因为 `z_fragment_*` 是 `16 x 64` 而
+     `a_shared` 只有 `16 x 16`；因此为 16 路径单独保留 `z_shared`。
+4. 扩展 backward kernel：
+   - `fused_gdr_bwd` wrapper 放开 `{64, 16}`。
+   - `chunk_size=16` 使用 `32` threads / 1 warp。原因是 backward 内存在小
+     时间维 GEMM，TileLang lowering 会选择 `m_warp=1,n_warp=1`，如果仍使用
+     `256` threads / 8 warps 会触发 `m_warp * n_warp must equal num_warps`。
+   - 删除顺序化 Ampere path 中不再被读取的 `dqkv_shared`，从 shared memory 中
+     省去 `block_S x 128` bf16 staging，使 16 路径降到约 `94.375 KiB`。
+5. 接入 public decomposed API：
+   - `chunk_gated_delta_rule_fwd` 新增 `chunk_size` 参数，并统一传给
+     `chunk_local_cumsum`、`kkt_solve`、CP preprocess 和 `fused_gdr_fwd`。
+   - `chunk_gated_delta_rule_bwd` 新增 `chunk_size` 参数，并统一传给
+     `fused_gdr_h`、`fused_gdr_bwd` 和 reverse `chunk_local_cumsum(dg)`。
+   - CP preprocess 根据 `A.shape[-1]` 推导 chunk size，并继续传给 warmup 和
+     `fused_gdr_h`。
+6. 调整端到端测试：
+   - `tests/test_gdr.py` 新增 `--chunk-sizes`，默认跑 `64,16`。
+   - FLA 对照只在 `chunk_size=64` 路径启用；`chunk_size=16` 使用 QLA/ref
+     对照。
+   - 大形状 `chunk_size=16` 默认跳过 PyTorch reference accuracy，避免
+     `h_ref` 和 einsum 中间量造成 OOM，但仍执行 QLA forward/backward smoke。
+
 ## 验证命令
 
 Stage 1 之后的预期命令：
@@ -542,15 +591,16 @@ FLASH_QLA_OP_BACKEND=ampere python test_gdr.py --set develop --chunk-sizes 16 --
 - [x] 添加 backend selector。
 - [x] 将 `chunk_local_cumsum` 归类为 shared utility，不需要单独 Ampere 实现。
 - [x] 将 `group_reduce_vector` 归类为 shared utility，不需要单独 Ampere 实现。
+- [x] 在 Ampere 上验证 shared `chunk_local_cumsum`。
+- [x] 在 Ampere 上验证 shared `group_reduce_vector`。
+- [x] 实现并验证 Ampere `kkt_solve`。
 - [x] 添加 `kkt_solve` 中文算子流程文档。
-- [ ] 在 Ampere 上验证 shared `chunk_local_cumsum`。
-- [ ] 在 Ampere 上验证 shared `group_reduce_vector`。
-- [x] 验证 Ampere `kkt_solve`。
-- [x] 实现 Ampere `fused_gdr_h`。
 - [x] 实现 Ampere `fused_gdr_fwd` without CP。
 - [x] 验证 Ampere `fused_gdr_fwd` without CP。
-- [x] 实现 Ampere `fused_gdr_bwd`。
-- [ ] 实现 Ampere CP helper kernels。
+- [x] 实现并验证 Ampere `fused_gdr_h`。
+- [x] 添加 `fused_gdr_h` 中文算子流程文档。
+- [x] 实现并验证 Ampere `fused_gdr_bwd`。
+- [x] 实现 Ampere CP helper kernels。
 - [ ] 启用 Ampere CP path。
 - [x] 通过端到端 forward tests。
 - [x] 通过端到端 backward tests。
