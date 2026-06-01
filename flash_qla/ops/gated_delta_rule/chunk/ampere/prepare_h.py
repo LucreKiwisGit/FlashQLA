@@ -62,7 +62,6 @@ def tilelang_prepare_h(
     h0_shape = (batch_size, H, DK, DV)
     ht_shape = (batch_size, H, DK, DV)
     m_shape = (batch_size, H, DK, DK)
-
     @T.prim_func
     def tilelang_prepare_h_kernel(
         k: T.Tensor(k_shape, dtype=qkva_dtype),
@@ -79,8 +78,8 @@ def tilelang_prepare_h(
         mt: T.Tensor(m_shape, dtype=ht_dtype),
     ):
         # Ampere path: a single CTA executes all load/compute/store phases
-        # synchronously. 256 threads is generally easier for SM80 than the
-        # original 512-thread Hopper warp-specialized schedule.
+        # synchronously. 256 threads keeps the generated PrimFunc stable across
+        # chunk-size specializations while chunk_size controls the time tile.
         with T.Kernel(batch_size * H, threads=256) as (bbh,):
             bb, bh = bbh // H, bbh % H
             bhg = bh // (H // Hg)
@@ -125,15 +124,21 @@ def tilelang_prepare_h(
             # - v_shared is reused as y_shared after V is consumed.
             # - b_shared is reused as g_rev_exp_shared after beta is consumed.
             # - h_shared[:, :DK // 2] is reused as the CP M staging buffer after K @ S.
-            # - a_shared is reused as the CP Z staging buffer after X = A^T @ K.
+            # - a_shared is reused as the CP Z staging buffer after X = A^T @ K
+            #   only when the chunk tile is wide enough for DK // 2 columns.
             # This avoids relying on TVM/TileLang storage planning, which otherwise
             # statically sums all T.alloc_shared buffers.
             y_shared = v_shared
             g_rev_exp_shared = b_shared
             m_shared_R = h_shared[:, 0 : DK // 2]
             m_shared_L = h_shared[:, 0 : DK // 2]
-            z_shared_R = a_shared
-            z_shared_L = a_shared
+            if chunk_size >= DK // 2:
+                z_shared_R = a_shared
+                z_shared_L = a_shared
+            else:
+                z_shared = T.alloc_shared((block_S, DK // 2), dtype=qkva_dtype)
+                z_shared_R = z_shared
+                z_shared_L = z_shared
 
             h_fragment = T.alloc_fragment((DK, DV), dtype=accum_dtype)
             x_fragment = T.alloc_fragment((block_S, DK), dtype=accum_dtype)
@@ -352,7 +357,7 @@ def fused_gdr_h(
     Args:
         k: Key tensor with shape `[B, T, Hg, K]`.
         v: Value tensor with shape `[B, T, H, V]`.
-        a: Solved KKT tensor with shape `[B, T, H, 64]`.
+        a: Solved KKT tensor with shape `[B, T, H, chunk_size]`.
         g: Chunk-local cumulative gate tensor with shape `[B, T, H]`.
         b: Beta tensor with shape `[B, T, H]`.
         initial_state: Optional initial recurrent state with shape
@@ -360,7 +365,8 @@ def fused_gdr_h(
         output_final_state: Whether to return the final recurrent state and
             correction buffer.
         output_h: Whether to return per-chunk hidden states.
-        chunk_size: Number of tokens per chunk. Current kernels require 64.
+        chunk_size: Number of tokens per chunk. Ampere backend currently
+            supports 64 and 16 for isolated migration tests.
         cu_seqlens: Optional flattened-varlen offsets.
         num_warmup_chunks: Optional CP warmup metadata with shape
             `[real_B, H]`. Passing this enables the CP preparation path.
@@ -374,7 +380,7 @@ def fused_gdr_h(
     batch_size, num_tokens, Hg, K = k.shape
     _, _, H, V = v.shape
     assert K == V == 128
-    assert chunk_size == 64
+    assert chunk_size in (16, 64)
 
     if cu_seqlens is None:
         assert num_warmup_chunks is None

@@ -158,7 +158,10 @@ def make_inputs(
     }
 
 
-def fwd_intermediates(inputs: dict[str, torch.Tensor | float | None]):
+def fwd_intermediates(
+    inputs: dict[str, torch.Tensor | float | None],
+    chunk_size: int = CHUNK_SIZE,
+):
     from ref_gdr import torch_cumsum, torch_kkt_fwd, torch_solve, torch_w_u_fwd
 
     q = inputs["q"]
@@ -168,15 +171,31 @@ def fwd_intermediates(inputs: dict[str, torch.Tensor | float | None]):
     beta = inputs["beta"]
     cu_seqlens = inputs["cu_seqlens"]
     g = compact_tensor(
-        torch_cumsum(g_raw.to(torch.float32), cu_seqlens=cu_seqlens, chunk_size=CHUNK_SIZE)
+        torch_cumsum(
+            g_raw.to(torch.float32),
+            cu_seqlens=cu_seqlens,
+            chunk_size=chunk_size,
+        )
     )
     a_ref = torch_solve(
-        torch_kkt_fwd(k.to(torch.float32), g, beta.to(torch.float32), cu_seqlens=cu_seqlens),
+        torch_kkt_fwd(
+            k.to(torch.float32),
+            g,
+            beta.to(torch.float32),
+            cu_seqlens=cu_seqlens,
+            chunk_size=chunk_size,
+        ),
         cu_seqlens=cu_seqlens,
     )
     a_ref = compact_tensor(a_ref)
     a_qla = torch_solve(
-        torch_kkt_fwd(k.to(torch.float32), None, beta.to(torch.float32), cu_seqlens=cu_seqlens),
+        torch_kkt_fwd(
+            k.to(torch.float32),
+            None,
+            beta.to(torch.float32),
+            cu_seqlens=cu_seqlens,
+            chunk_size=chunk_size,
+        ),
         cu_seqlens=cu_seqlens,
     )
     a_qla = compact_tensor(a_qla)

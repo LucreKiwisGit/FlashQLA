@@ -28,7 +28,7 @@ recurrent state `S`。
 
 - `k`: `[B, T, Hg, 128]`
 - `v`: `[B, T, H, 128]`
-- `a`: `[B, T, H, 64]`
+- `a`: `[B, T, H, chunk_size]`
 - `g`: `[B, T, H]`，chunk-local cumulative gate
 - `b`: `[B, T, H]`，beta
 - `initial_state`: 可选 `[real_B, H, 128, 128]`
@@ -44,7 +44,8 @@ recurrent state `S`。
 约束：
 
 - `DK == DV == 128`
-- `chunk_size == 64`
+- Ampere backend 当前支持 `chunk_size in {64, 16}`。生产路径仍以 `64` 为默认；
+  `16` 用于 backward 降 shared-memory 迁移中的 isolated `h/bwd` tests。
 - grouped heads 通过 `bhg = bh // (H // Hg)` 将 value/state head 映射到 q/k head
 
 ## Grid 和 Tile 映射
@@ -86,8 +87,8 @@ CP warmup path：
 
 ```text
 num_iters = num_warmup_chunks[bb, bh]
-seq_start_idx = seq_end_idx - num_iters * 64
-calc_mt = num_iters >= ceildiv(seq_end_idx - original_seq_start_idx, 64)
+seq_start_idx = seq_end_idx - num_iters * chunk_size
+calc_mt = num_iters >= ceildiv(seq_end_idx - original_seq_start_idx, chunk_size)
 ```
 
 ## 当前 Ampere 初版实现
@@ -131,8 +132,8 @@ y_shared         = v_shared
 g_rev_exp_shared = b_shared
 m_shared_R       = h_shared[:, 0 : DK // 2]
 m_shared_L       = h_shared[:, 0 : DK // 2]
-z_shared_R       = a_shared
-z_shared_L       = a_shared
+z_shared_R/L     = a_shared when chunk_size >= 64, otherwise a dedicated
+                   (chunk_size, DK // 2) buffer
 ```
 
 生命周期假设：
@@ -142,10 +143,14 @@ z_shared_L       = a_shared
   `g_rev_exp_shared`。
 - `h_shared` 在 `K @ S` 之后不再需要完整 pre-chunk state，因此其左半部分可复用为
   CP `M` staging buffer。
-- `a_shared` 在 `X = A^T @ K` 之后不再需要 solved `A`，因此可复用为 CP `Z` staging
-  buffer。
+- 当 `chunk_size >= DK // 2` 时，`a_shared` 在 `X = A^T @ K` 之后不再需要
+  solved `A`，因此可复用为 CP `Z` staging buffer。
+- 当 `chunk_size == 16` 时，`a_shared` 只有 `16 x 16`，无法容纳
+  `z_fragment_*` 的 `16 x 64`，因此需要额外的 `z_shared`。
 
 按 bf16 shared tile、fp32 gate buffer 估算，当前物理 shared allocations 为：
+
+下表先按 `chunk_size == 64` 展开：
 
 | Buffer | Shape | Dtype | Bytes | 用途 |
 | --- | --- | --- | ---: | --- |
@@ -161,6 +166,25 @@ z_shared_L       = a_shared
 
 ```text
 90,624 bytes = 88.5 KiB
+```
+
+如果 `chunk_size == 16`，同一 shared buffer 集合的估算为：
+
+| Buffer | Shape | Dtype | Bytes |
+| --- | --- | --- | ---: |
+| `k_shared` | `16 x 128` | bf16 | 4,096 |
+| `v_shared` / `y_shared` | `16 x 128` | bf16 | 4,096 |
+| `a_shared` | `16 x 16` | bf16 | 512 |
+| `z_shared_*` | `16 x 64` | bf16 | 2,048 |
+| `g_shared` | `16` | fp32 | 64 |
+| `b_shared` / `g_rev_exp_shared` | `16` | fp32 | 64 |
+| `h_shared` / `m_shared_*` | `128 x 128` | bf16 | 32,768 |
+| `x_shared` | `16 x 128` | bf16 | 4,096 |
+
+总量：
+
+```text
+47,744 bytes = 46.625 KiB
 ```
 
 这个 shared memory footprint 相比未复用版本明显下降，理论上更接近
