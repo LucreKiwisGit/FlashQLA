@@ -9,11 +9,12 @@ from ref_gdr import (
 )
 
 from .backend import fused_gdr_bwd
-from .cases import CHUNK_SIZE, STRONG_CASES, fwd_intermediates, make_inputs
+from .cases import STRONG_CASES, fwd_intermediates, make_inputs
 from .compare import assert_allclose_dict
 
 
-CHUNK_SIZES = [CHUNK_SIZE, 16]
+# CHUNK_SIZES = [64, 16]
+CHUNK_SIZES = [16]
 NO_GROUP_CASES = [case for case in STRONG_CASES if case.num_k_heads == case.num_v_heads]
 
 

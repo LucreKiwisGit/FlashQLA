@@ -7,11 +7,11 @@ from ref_gdr import (
 )
 
 from .backend import fused_gdr_fwd
-from .cases import CHUNK_SIZE, STRONG_CASES, fwd_intermediates, make_inputs
+from .cases import STRONG_CASES, fwd_intermediates, make_inputs
 from .compare import assert_allclose_dict
 
 
-CHUNK_SIZES = [CHUNK_SIZE, 16]
+CHUNK_SIZES = [64, 16]
 
 
 @pytest.mark.cuda
