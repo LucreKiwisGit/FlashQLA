@@ -43,6 +43,7 @@ def test_gated_delta_rule(
     auto_cp: bool = True,
     swa_ratio: float = 0.75,
     skip_bwd: bool = False,
+    max_ref_tokens_for_chunk16: int = 8192,
 ):
     data_dtype = getattr(torch, data_dtype)
     ref_dtype = getattr(torch, ref_dtype)
@@ -101,7 +102,8 @@ def test_gated_delta_rule(
     )
     scale = head_dim_k ** (-0.5)
     print(
-        f"Shape: B={batch_size} Hk={num_k_heads} Hv={num_v_heads} T={num_tokens} VarLen={varlen}"
+        f"Shape: B={batch_size} Hk={num_k_heads} Hv={num_v_heads} "
+        f"T={num_tokens} C={chunk_size} VarLen={varlen}"
     )
 
     swa_mask = torch.zeros((num_v_heads), dtype=torch.bool, device=device)
@@ -148,27 +150,43 @@ def test_gated_delta_rule(
     else:
         cu_seqlens = None
 
-    g_ref, o_ref, A_ref, h_ref, s_ref = chunk_gated_delta_rule_fwd_ref(
-        q=q.to(ref_dtype, copy=True),
-        k=k.to(ref_dtype, copy=True),
-        v=v.to(ref_dtype, copy=True),
-        g=g.to(ref_dtype, copy=True),
-        beta=beta.to(ref_dtype, copy=True),
-        scale=scale,
-        initial_state=h0,
-        cu_seqlens=cu_seqlens,
+    use_fla = chunk_size == 64
+    use_ref = check_accuracy and (
+        chunk_size != 16 or num_tokens <= max_ref_tokens_for_chunk16
     )
-    g_fla, o_fla, A_fla, s_fla, _, _ = chunk_gated_delta_rule_fwd_fla(
-        q=q,
-        k=k,
-        v=v,
-        g=g,
-        beta=beta,
-        scale=scale,
-        initial_state=h0,
-        output_final_state=True,
-        cu_seqlens=cu_seqlens,
-    )
+    if check_accuracy and not use_ref:
+        print(
+            f"Skip torch reference for chunk_size={chunk_size}, T={num_tokens}; "
+            f"use --max-ref-tokens-for-chunk16 to raise the limit."
+        )
+    if use_ref:
+        g_ref, o_ref, A_ref, h_ref, s_ref = chunk_gated_delta_rule_fwd_ref(
+            q=q.to(ref_dtype, copy=True),
+            k=k.to(ref_dtype, copy=True),
+            v=v.to(ref_dtype, copy=True),
+            g=g.to(ref_dtype, copy=True),
+            beta=beta.to(ref_dtype, copy=True),
+            scale=scale,
+            initial_state=h0,
+            cu_seqlens=cu_seqlens,
+            chunk_size=chunk_size,
+        )
+    else:
+        g_ref = o_ref = A_ref = h_ref = s_ref = None
+    if use_fla:
+        g_fla, o_fla, A_fla, s_fla, _, _ = chunk_gated_delta_rule_fwd_fla(
+            q=q,
+            k=k,
+            v=v,
+            g=g,
+            beta=beta,
+            scale=scale,
+            initial_state=h0,
+            output_final_state=True,
+            cu_seqlens=cu_seqlens,
+        )
+    else:
+        g_fla = o_fla = A_fla = s_fla = None
     g_qla, A_qla, o_qla, h_qla, s_qla = chunk_gated_delta_rule_fwd_qla(
         q=q,
         k=k,
@@ -181,21 +199,24 @@ def test_gated_delta_rule(
         output_final_state=True,
         output_h=True,
         auto_cp=auto_cp,
+        chunk_size=chunk_size,
     )
 
-    if check_accuracy:
+    if check_accuracy and use_ref:
         print(
             f"h_qla: {(h_qla - h_ref).abs().max().item():.4f} / {h_ref.abs().max().item():.4f}"
         )
-        print(
-            f"s_fla: {(s_fla - s_ref).abs().max().item():.4f} / {s_ref.abs().max().item():.4f}"
-        )
+        if use_fla:
+            print(
+                f"s_fla: {(s_fla - s_ref).abs().max().item():.4f} / {s_ref.abs().max().item():.4f}"
+            )
         print(
             f"s_qla: {(s_qla - s_ref).abs().max().item():.4f} / {s_ref.abs().max().item():.4f}"
         )
-        print(
-            f"o_fla: {(o_fla - o_ref).abs().max().item():.4f} / {o_ref.abs().max().item():.4f}"
-        )
+        if use_fla:
+            print(
+                f"o_fla: {(o_fla - o_ref).abs().max().item():.4f} / {o_ref.abs().max().item():.4f}"
+            )
         print(
             f"o_qla: {(o_qla - o_ref).abs().max().item():.4f} / {o_ref.abs().max().item():.4f}"
         )
@@ -213,6 +234,7 @@ def test_gated_delta_rule(
                 True,
                 False,
                 auto_cp,
+                chunk_size,
             )
             try:
                 if h0 is not None:
@@ -234,7 +256,7 @@ def test_gated_delta_rule(
                 print("********** ERROR **********")
                 raise e
 
-    if show_speedup:
+    if show_speedup and use_fla:
         prof_fla = profile(
             chunk_gated_delta_rule_fwd_fla,
             [q, k, v, g, beta, scale, h0, True, cu_seqlens],
@@ -278,6 +300,25 @@ def test_gated_delta_rule(
     if skip_bwd:
         return
 
+    if not use_ref:
+        _dq_qla, _dk_qla, _dv_qla, _db_qla, _dg_qla, _dh0_qla = (
+            chunk_gated_delta_rule_bwd_qla(
+                q,
+                k,
+                v,
+                g_qla,
+                beta,
+                A_qla,
+                do,
+                dht,
+                scale,
+                h0,
+                cu_seqlens,
+                chunk_size,
+            )
+        )
+        return
+
     dq_ref, dk_ref, dv_ref, db_ref, dg_ref, dh0_ref = chunk_gated_delta_rule_bwd_ref(
         q.to(ref_dtype, copy=True),
         k.to(ref_dtype, copy=True),
@@ -290,22 +331,26 @@ def test_gated_delta_rule(
         do.to(ref_dtype, copy=True),
         dht,
         cu_seqlens,
+        chunk_size,
     )
-    dq_fla, dk_fla, dv_fla, db_fla, dg_fla, dh0_fla, _, _ = (
-        chunk_gated_delta_rule_bwd_fla(
-            q,
-            k,
-            v,
-            g_fla,
-            beta,
-            A_fla,
-            scale,
-            h0,
-            do,
-            dht,
-            cu_seqlens,
+    if use_fla:
+        dq_fla, dk_fla, dv_fla, db_fla, dg_fla, dh0_fla, _, _ = (
+            chunk_gated_delta_rule_bwd_fla(
+                q,
+                k,
+                v,
+                g_fla,
+                beta,
+                A_fla,
+                scale,
+                h0,
+                do,
+                dht,
+                cu_seqlens,
+            )
         )
-    )
+    else:
+        dq_fla = dk_fla = dv_fla = db_fla = dg_fla = dh0_fla = None
     dq_qla, dk_qla, dv_qla, db_qla, dg_qla, dh0_qla = chunk_gated_delta_rule_bwd_qla(
         q,
         k,
@@ -318,43 +363,50 @@ def test_gated_delta_rule(
         scale,
         h0,
         cu_seqlens,
+        chunk_size,
     )
 
     if check_accuracy:
-        print(
-            f"dq_fla: {(dq_fla - dq_ref).abs().max().item():.4f} / {dq_ref.abs().max().item():.4f}"
-        )
+        if use_fla:
+            print(
+                f"dq_fla: {(dq_fla - dq_ref).abs().max().item():.4f} / {dq_ref.abs().max().item():.4f}"
+            )
         print(
             f"dq_qla: {(dq_qla - dq_ref).abs().max().item():.4f} / {dq_ref.abs().max().item():.4f}"
         )
-        print(
-            f"dk_fla: {(dk_fla - dk_ref).abs().max().item():.4f} / {dk_ref.abs().max().item():.4f}"
-        )
+        if use_fla:
+            print(
+                f"dk_fla: {(dk_fla - dk_ref).abs().max().item():.4f} / {dk_ref.abs().max().item():.4f}"
+            )
         print(
             f"dk_qla: {(dk_qla - dk_ref).abs().max().item():.4f} / {dk_ref.abs().max().item():.4f}"
         )
-        print(
-            f"dv_fla: {(dv_fla - dv_ref).abs().max().item():.4f} / {dv_ref.abs().max().item():.4f}"
-        )
+        if use_fla:
+            print(
+                f"dv_fla: {(dv_fla - dv_ref).abs().max().item():.4f} / {dv_ref.abs().max().item():.4f}"
+            )
         print(
             f"dv_qla: {(dv_qla - dv_ref).abs().max().item():.4f} / {dv_ref.abs().max().item():.4f}"
         )
         if dht is not None:
-            print(
-                f"dh0_fla: {(dh0_fla - dh0_ref).abs().max().item():.4f} / {dh0_ref.abs().max().item():.4f}"
-            )
+            if use_fla:
+                print(
+                    f"dh0_fla: {(dh0_fla - dh0_ref).abs().max().item():.4f} / {dh0_ref.abs().max().item():.4f}"
+                )
             print(
                 f"dh0_qla: {(dh0_qla - dh0_ref).abs().max().item():.4f} / {dh0_ref.abs().max().item():.4f}"
             )
-        print(
-            f"db_fla: {(db_fla - db_ref).abs().max().item():.4f} / {db_ref.abs().max().item():.4f}"
-        )
+        if use_fla:
+            print(
+                f"db_fla: {(db_fla - db_ref).abs().max().item():.4f} / {db_ref.abs().max().item():.4f}"
+            )
         print(
             f"db_qla: {(db_qla - db_ref).abs().max().item():.4f} / {db_ref.abs().max().item():.4f}"
         )
-        print(
-            f"dg_fla: {(dg_fla - dg_ref).abs().max().item():.4f} / {dg_ref.abs().max().item():.4f}"
-        )
+        if use_fla:
+            print(
+                f"dg_fla: {(dg_fla - dg_ref).abs().max().item():.4f} / {dg_ref.abs().max().item():.4f}"
+            )
         print(
             f"dg_qla: {(dg_qla - dg_ref).abs().max().item():.4f} / {dg_ref.abs().max().item():.4f}"
         )
@@ -373,6 +425,7 @@ def test_gated_delta_rule(
                     scale,
                     h0,
                     cu_seqlens,
+                    chunk_size,
                 )
             )
             try:
@@ -419,7 +472,7 @@ def test_gated_delta_rule(
                 print("********** ERROR **********")
                 raise e
 
-    if show_speedup:
+    if show_speedup and use_fla:
         prof_fla = profile(
             chunk_gated_delta_rule_bwd_fla,
             [q, k, v, g_fla, beta, A_fla, scale, h0, do, dht, cu_seqlens],
@@ -514,6 +567,18 @@ if __name__ == "__main__":
     parser.add_argument(
         "--seed", "--random-seed", type=int, default=42, help="Random seed"
     )
+    parser.add_argument(
+        "--chunk-sizes",
+        type=str,
+        default="64,16",
+        help="Comma-separated chunk sizes to test, for example 64 or 64,16",
+    )
+    parser.add_argument(
+        "--max-ref-tokens-for-chunk16",
+        type=int,
+        default=8192,
+        help="Skip torch reference accuracy for chunk_size=16 above this T to avoid OOM.",
+    )
     args = parser.parse_args()
 
     if args.nkh <= 0:
@@ -522,7 +587,6 @@ if __name__ == "__main__":
     metadata = {
         "head_dim_k": 128,  # MUST BE 128
         "head_dim_v": 128,  # MUST BE 128
-        "chunk_size": 64,  # MUST BE 64
         "num_tokens": args.seqlen,
         "num_k_heads": args.nkh,
         "num_v_heads": args.nvh,
@@ -535,6 +599,7 @@ if __name__ == "__main__":
         "auto_cp": not args.no_cp,
         "swa_ratio": args.swa_ratio,
         "random_seed": args.seed,
+        "max_ref_tokens_for_chunk16": args.max_ref_tokens_for_chunk16,
         "device": "cuda",
     }
 
@@ -542,12 +607,15 @@ if __name__ == "__main__":
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     preset = pd.read_csv(os.path.join(script_dir, "settings", f"{args.set}.csv"))
+    chunk_sizes = [int(x.strip()) for x in args.chunk_sizes.split(",") if x.strip()]
+    assert all(x in (16, 64) for x in chunk_sizes), "chunk sizes must be 16 or 64"
     for i, row in preset.iterrows():
-        print("-" * 64)
-        torch.cuda.empty_cache()
-        data = row.to_dict()
-        if "cu_seqlens" in data.keys():
-            data["cu_seqlens"] = list(map(int, data["cu_seqlens"].split("-")))
-        metadata.update(data)
-        test_gated_delta_rule(**metadata)
+        for chunk_size in chunk_sizes:
+            print("-" * 64)
+            torch.cuda.empty_cache()
+            data = row.to_dict()
+            if "cu_seqlens" in data.keys():
+                data["cu_seqlens"] = list(map(int, data["cu_seqlens"].split("-")))
+            case_metadata = metadata | data | {"chunk_size": chunk_size}
+            test_gated_delta_rule(**case_metadata)
     print("-" * 64)

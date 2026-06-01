@@ -455,6 +455,35 @@ Hopper kernel 使用了 SM90 相关假设和调度模式。迁移到 Ampere 时�
 不要机械保留 Hopper scheduling pattern。先保持 math 和 API behavior，再选择适合
 Ampere 的 schedule。
 
+### `chunk_size=16` 端到端验证状态
+
+`chunk_size` 已经从 isolated op tests 推进到 decomposed public forward/backward API：
+
+- `chunk_local_cumsum`、`kkt_solve`、`fused_gdr_fwd`、`fused_gdr_h`、
+  `fused_gdr_bwd` 均已覆盖 `chunk_size in {64, 16}` 的 isolated op path。
+- `chunk_gated_delta_rule_fwd` 新增 `chunk_size` 参数，并透传到 cumsum、
+  `kkt_solve`、CP preprocess 和 `fused_gdr_fwd`。
+- `chunk_gated_delta_rule_bwd` 新增 `chunk_size` 参数，并透传到 `fused_gdr_h`、
+  `fused_gdr_bwd` 和 reverse `chunk_local_cumsum(dg)`。
+- `tests/test_gdr.py` 新增 `--chunk-sizes`，默认 `64,16`。`chunk_size=64`
+  保持 FLA/ref/QLA 对照；`chunk_size=16` 路径跳过 FLA，只比较 ref/QLA。
+- 对大形状 `chunk_size=16`，torch reference 会因保存 `h_ref` 和 einsum 中间量占用
+  过多显存。`tests/test_gdr.py` 默认在 `T > 8192` 时跳过 torch ref accuracy，
+  但仍执行 QLA forward/backward smoke；可通过 `--max-ref-tokens-for-chunk16`
+  调整阈值。
+
+当前 Ampere `fused_gdr_bwd` 删除了 Hopper pipeline 遗留的 `dqkv_shared` staging。
+shared-memory 估算为：
+
+```text
+chunk_size=64: 214,528 bytes = 209.5 KiB
+chunk_size=16:  96,640 bytes = 94.375 KiB
+```
+
+`chunk_size=64` 仍不适合 sm86/3090 的 backward launch；`chunk_size=16` 已完成算子
+功能验证。后续如果要继续压缩 shared memory，应优先分析 `tmp_shared_*`、`h_shared`
+和 `tmp_shared_4_1` 的生命周期复用，或引入 value-dimension tiling。
+
 ## 验证命令
 
 Stage 1 之后的预期命令：
@@ -474,16 +503,18 @@ python -m pytest tests/op_accuracy/test_cp_correct_h0.py
 
 ```bash
 cd tests
-python test_gdr.py --set develop
-python test_gdr.py --set varlen --num-heads 32
-python test_gdr.py --set product --ref-dtype float32 --num-heads 32
+FLASH_QLA_OP_BACKEND=ampere python test_gdr.py --set develop --chunk-sizes 64,16
+FLASH_QLA_OP_BACKEND=ampere python test_gdr.py --set varlen --num-heads 32 --chunk-sizes 64,16
+FLASH_QLA_OP_BACKEND=ampere python test_gdr.py --set product --ref-dtype float32 --num-heads 32 --chunk-sizes 64,16
+FLASH_QLA_OP_BACKEND=ampere python test_gdr.py --set develop --chunk-sizes 16 --seqlen 4096
 ```
 
 ## 风险
 
 - 现有 Hopper tests 偏端到端，不能隔离所有 kernel contract。
 - CP 行为依赖 heuristic 和 state correction，因此移植前需要 dedicated tests。
-- 当前实现假设 `K == V == 128` 且 `chunk_size == 64`。Ampere 迁移初期保持这些约束。
+- 当前实现假设 `K == V == 128`。Ampere migration tests 已覆盖
+  `chunk_size in {64, 16}`，但 production 默认仍保持 64。
 - performance optimization 应推迟到每个算子有稳定 accuracy coverage 之后。
 
 ## Milestone Checklist
@@ -515,14 +546,14 @@ python test_gdr.py --set product --ref-dtype float32 --num-heads 32
 - [ ] 在 Ampere 上验证 shared `chunk_local_cumsum`。
 - [ ] 在 Ampere 上验证 shared `group_reduce_vector`。
 - [x] 验证 Ampere `kkt_solve`。
-- [ ] 实现 Ampere `fused_gdr_h`。
+- [x] 实现 Ampere `fused_gdr_h`。
 - [x] 实现 Ampere `fused_gdr_fwd` without CP。
-- [ ] 验证 Ampere `fused_gdr_fwd` without CP。
-- [ ] 实现 Ampere `fused_gdr_bwd`。
+- [x] 验证 Ampere `fused_gdr_fwd` without CP。
+- [x] 实现 Ampere `fused_gdr_bwd`。
 - [ ] 实现 Ampere CP helper kernels。
 - [ ] 启用 Ampere CP path。
-- [ ] 通过端到端 forward tests。
-- [ ] 通过端到端 backward tests。
+- [x] 通过端到端 forward tests。
+- [x] 通过端到端 backward tests。
 - [ ] 运行 benchmark 并开始 performance tuning。
 
 codex:

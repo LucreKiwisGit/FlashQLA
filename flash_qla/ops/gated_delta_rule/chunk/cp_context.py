@@ -169,6 +169,7 @@ def intra_card_cp_preprocess(
         output_h=False,
         cu_seqlens=cp_cu_seqlens,
         num_warmup_chunks=num_warmup_chunks,
+        chunk_size=chunk_size,
     )  # [cp_batch_size, num_v_heads, k_head_dim, v_head_dim]
     cp_h0 = correct_initial_states(
         raw_h0=raw_h0,

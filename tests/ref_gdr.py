@@ -667,6 +667,7 @@ def chunk_gated_delta_rule_bwd(
         do=do,
         scale=scale,
         cu_seqlens=cu_seqlens,
+        chunk_size=chunk_size,
     )
     dh, dh0, dv = torch_chunk_gdr_bwd(
         q=q,
@@ -679,6 +680,7 @@ def chunk_gated_delta_rule_bwd(
         dv=dv,
         scale=scale,
         cu_seqlens=cu_seqlens,
+        chunk_size=chunk_size,
     )
     dq, dk1, dw, dg1 = torch_chunk_dqkwg_bwd(
         q=q,
@@ -692,6 +694,7 @@ def chunk_gated_delta_rule_bwd(
         dh=dh,
         scale=scale,
         cu_seqlens=cu_seqlens,
+        chunk_size=chunk_size,
     )
     dk, dv, db, dg = torch_chunk_wy_bwd(
         k=k,
@@ -710,5 +713,10 @@ def chunk_gated_delta_rule_bwd(
         B, T, _, K = dq.shape
         dq = torch.sum(dq.reshape(B, T, Hg, -1, K), dim=3)
         dk = torch.sum(dk.reshape(B, T, Hg, -1, K), dim=3)
-    dg = torch_cumsum(dg, chunk_size=64, reverse=True, cu_seqlens=cu_seqlens)
+    dg = torch_cumsum(
+        dg,
+        chunk_size=chunk_size,
+        reverse=True,
+        cu_seqlens=cu_seqlens,
+    )
     return dq, dk, dv, db, dg, dh0

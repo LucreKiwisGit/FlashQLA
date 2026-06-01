@@ -22,6 +22,7 @@ def chunk_gated_delta_rule_fwd(
     output_final_state: bool = True,
     output_h: bool = False,
     auto_cp: bool = True,
+    chunk_size: int = 64,
 ):
     """Run the decomposed forward path for chunked gated delta rule.
 
@@ -42,6 +43,8 @@ def chunk_gated_delta_rule_fwd(
         output_h: Whether to return per-chunk hidden states.
         auto_cp: Whether to run intra-card context-parallel preprocessing when
             the input shape triggers it.
+        chunk_size: Number of tokens per chunk. Ampere migration tests support
+            64 and 16.
 
     Returns:
         Tuple `(g, A, o, h, final_state)`, where `g` is the cumulative gate,
@@ -49,11 +52,12 @@ def chunk_gated_delta_rule_fwd(
         `h` is optional per-chunk state, and `final_state` is optional final
         recurrent state.
     """
-    g = chunk_local_cumsum(g, chunk_size=64, cu_seqlens=cu_seqlens)
+    g = chunk_local_cumsum(g, chunk_size=chunk_size, cu_seqlens=cu_seqlens)
     A = kkt_solve(
         k=k,
         b=beta,
         cu_seqlens=cu_seqlens,
+        chunk_size=chunk_size,
     )
     if auto_cp:
         initial_state, cu_seqlens, cp_seq_map, raw_cu_seqlens = (
@@ -85,6 +89,7 @@ def chunk_gated_delta_rule_fwd(
         cu_seqlens=cu_seqlens,
         cp_seq_map=cp_seq_map,
         raw_cu_seqlens=raw_cu_seqlens,
+        chunk_size=chunk_size,
     )
     return g, A, o, h, final_state
 
@@ -101,6 +106,7 @@ def chunk_gated_delta_rule_bwd(
     scale: float | None = None,
     initial_state: torch.Tensor | None = None,
     cu_seqlens: torch.LongTensor | None = None,
+    chunk_size: int = 64,
 ):
     """Run the decomposed backward path for chunked gated delta rule.
 
@@ -111,12 +117,14 @@ def chunk_gated_delta_rule_bwd(
         g: Chunk-local cumulative gate from forward, shape `[B, T, H]`.
         beta: Forward beta tensor, shape `[B, T, H]`.
         A: Solved chunk-local KKT tensor from forward, shape
-            `[B, T, H, 64]`.
+            `[B, T, H, chunk_size]`.
         do: Output gradient with shape `[B, T, H, V]`.
         dht: Optional final-state gradient with shape `[real_B, H, K, V]`.
         scale: Optional query/key scale. Defaults to `K ** -0.5`.
         initial_state: Optional initial recurrent state from forward.
         cu_seqlens: Optional flattened-varlen offsets.
+        chunk_size: Number of tokens per chunk. Ampere migration tests support
+            64 and 16.
 
     Returns:
         Tuple `(dq, dk, dv, db, dg, dh0)`. When `H > Hg`, `dq` and `dk` are
@@ -132,6 +140,7 @@ def chunk_gated_delta_rule_bwd(
         output_final_state=False,
         output_h=True,
         cu_seqlens=cu_seqlens,
+        chunk_size=chunk_size,
     )
     dq, dk, dv, dg, db, dh0 = fused_gdr_bwd(
         q=q,
@@ -145,13 +154,19 @@ def chunk_gated_delta_rule_bwd(
         h=h,
         scale=scale,
         cu_seqlens=cu_seqlens,
+        chunk_size=chunk_size,
     )
     Hg, H = k.shape[-2], v.shape[-2]
     if Hg < H:
         dq = group_reduce_vector(dq, Hg)
         dk = group_reduce_vector(dk, Hg)
     assert dg.dtype == torch.float32, "dg should be fp32"
-    dg = chunk_local_cumsum(dg, chunk_size=64, reverse=True, cu_seqlens=cu_seqlens)
+    dg = chunk_local_cumsum(
+        dg,
+        chunk_size=chunk_size,
+        reverse=True,
+        cu_seqlens=cu_seqlens,
+    )
     return dq, dk, dv, db, dg, dh0
 
 
