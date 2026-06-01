@@ -25,7 +25,7 @@ backward wrapper 在 `H > Hg` 的 grouped-head 场景下再把它们 reduce 到 
 - `q`: `[B, T, Hg, 128]`
 - `k`: `[B, T, Hg, 128]`
 - `v`: `[B, T, H, 128]`
-- `a`: `[B, T, H, 64]`，`kkt_solve` 输出的 solved KKT tile
+- `a`: `[B, T, H, chunk_size]`，`kkt_solve` 输出的 solved KKT tile
 - `g`: `[B, T, H]`，chunk-local cumulative gate
 - `b`: `[B, T, H]`，beta
 - `do`: `[B, T, H, 128]`
@@ -46,7 +46,8 @@ backward wrapper 在 `H > Hg` 的 grouped-head 场景下再把它们 reduce 到 
 约束：
 
 - `DK == DV == 128`
-- `chunk_size == 64`
+- Ampere backend 当前支持 `chunk_size in {64, 16}`。生产路径仍以 `64` 为默认；
+  `16` 用于降低 backward shared-memory footprint 的 isolated op tests。
 - 当前算子级测试只覆盖 `H == Hg` 的 no-group cases；grouped-head reduce 由高层
   backward wrapper 负责。
 
@@ -57,7 +58,7 @@ backward wrapper 在 `H > Hg` 的 grouped-head 场景下再把它们 reduce 到 
 
 ```text
 grid = batch_size * H
-threads = 256
+threads = 256 if chunk_size == 64 else 32
 ```
 
 program id 映射：
@@ -90,11 +91,11 @@ chunk_start_idx = chunk_offsets[bb]
 chunk 逆序扫描：
 
 ```text
-num_iters = ceildiv(seq_end_idx - seq_start_idx, 64)
+num_iters = ceildiv(seq_end_idx - seq_start_idx, chunk_size)
 for i_s in range(num_iters):
     chunk_idx = num_iters - i_s - 1
-    left = seq_start_idx + chunk_idx * 64
-    right = left + 64
+    left = seq_start_idx + chunk_idx * chunk_size
+    right = left + chunk_size
 ```
 
 ## 当前 Ampere 初版实现
@@ -102,7 +103,8 @@ for i_s in range(num_iters):
 当前 `flash_qla/ops/gated_delta_rule/chunk/ampere/fused_bwd.py` 保留了 Hopper
 backward 的主要数学分解和中间变量名，但移除了 Hopper-only 执行模型：
 
-- `threads` 从 `512` 改为 `256`
+- `threads` 从 Hopper 的 `512` 改为 Ampere `256`；`chunk_size == 16` 时使用
+  `32` threads / 1 warp，以匹配小时间块 GEMM 的 TileLang warp layout
 - 移除 `T.alloc_barrier`
 - 移除 `T.get_thread_binding()` 分支
 - 移除 `T.set_max_nreg`
@@ -223,6 +225,8 @@ dh0 = dh_fragment
 `fused_gdr_h` 那样做显式复用。按 `q/k/v/a/h/do` 为 bf16、gate 和 scalar shared 为
 fp32 估算：
 
+下表先按 `chunk_size == 64` 展开：
+
 | Buffer | Shape | Dtype | Bytes | 用途 |
 | --- | --- | --- | ---: | --- |
 | `do_shared` | `64 x 128` | bf16 | 16,384 | 当前 chunk 的 `do` |
@@ -235,7 +239,6 @@ fp32 估算：
 | `g_exp_shared` | `64` | fp32 | 256 | `exp(g)` |
 | `g_rev_exp_shared` | `64` | fp32 | 256 | `exp(g_last - g)` |
 | `b_shared` | `64` | fp32 | 256 | beta |
-| `dqkv_shared` | `64 x 128` | bf16 | 16,384 | 保留的 dq/dk/dv staging |
 | `dg_shared` | `64` | fp32 | 256 | `dg` staging |
 | `db_shared` | `64` | fp32 | 256 | `db` staging |
 | `tmp_shared_1_1` | `64 x 64` | bf16 | 8,192 | `Pg` / `dP` / temporary matrix |
@@ -249,13 +252,43 @@ fp32 估算：
 总量：
 
 ```text
-230,912 bytes = 225.5 KiB
+214,528 bytes = 209.5 KiB
 ```
 
-这是当前实现的首要迁移风险。该 footprint 明显超过常见 Ampere/sm86 单 CTA shared
-memory 上限，因此这版更像语义迁移草案，而不是可以直接认定能在 3090 上编译和
-launch 的 kernel。下一步需要按生命周期复用 shared buffers，或参考 `fused_gdr_fwd`
-按 `block_DV` 切分 value dimension。
+如果 `chunk_size == 16`，同一 shared buffer 集合随 `block_S` 缩小后的估算为：
+
+| Buffer | Shape | Dtype | Bytes |
+| --- | --- | --- | ---: |
+| `do_shared` | `16 x 128` | bf16 | 4,096 |
+| `q_shared` | `16 x 128` | bf16 | 4,096 |
+| `k_shared` | `16 x 128` | bf16 | 4,096 |
+| `v_shared` | `16 x 128` | bf16 | 4,096 |
+| `a_shared` | `16 x 16` | bf16 | 512 |
+| `h_shared` | `128 x 128` | bf16 | 32,768 |
+| `g_shared` | `16` | fp32 | 64 |
+| `g_exp_shared` | `16` | fp32 | 64 |
+| `g_rev_exp_shared` | `16` | fp32 | 64 |
+| `b_shared` | `16` | fp32 | 64 |
+| `dg_shared` | `16` | fp32 | 64 |
+| `db_shared` | `16` | fp32 | 64 |
+| `tmp_shared_1_1` | `16 x 16` | bf16 | 512 |
+| `tmp_shared_1_2` | `16 x 16` | bf16 | 512 |
+| `tmp_shared_1_3` | `16 x 16` | bf16 | 512 |
+| `tmp_shared_2_1` | `16 x 128` | bf16 | 4,096 |
+| `tmp_shared_2_2` | `16 x 128` | bf16 | 4,096 |
+| `tmp_shared_2_3` | `16 x 128` | bf16 | 4,096 |
+| `tmp_shared_4_1` | `128 x 128` | bf16 | 32,768 |
+
+总量：
+
+```text
+96,640 bytes = 94.375 KiB
+```
+
+`chunk_size == 64` 仍明显超过常见 Ampere/sm86 单 CTA shared memory 上限；
+`chunk_size == 16` 主要是为了把 footprint 降到 3090 可能可 launch 的区间。
+实际能否编译和 launch 仍受 TileLang lowering、driver shared-memory 属性和寄存器/
+local memory 压力影响。
 
 ## Fragment / Register Buffer
 
@@ -296,7 +329,7 @@ Hopper 原实现：
 
 当前 Ampere 初版：
 
-- `threads = 256`
+- `threads = 256 if chunk_size == 64 else 32`
 - 单 CTA 顺序执行完整 backward 逻辑
 - 每个 chunk 内显式 load，然后依次完成原来 00-15 阶段的数学操作
 - 不使用 named barrier，不使用 warp-group producer/consumer
@@ -315,12 +348,13 @@ Hopper 原实现：
 
 但有几个必须实测或继续收敛的风险：
 
-1. shared memory 约 `225.5 KiB`，很可能无法在 sm86/3090 上 launch。
+1. `chunk_size == 64` shared memory 约 `209.5 KiB`，很可能无法在 sm86/3090 上
+   launch；`chunk_size == 16` 降到约 `94.375 KiB`，但仍需实测确认。
 2. large fragments 合并到一个 CTA scope，寄存器/local memory 压力很高。
 3. 当前算子 accuracy test 只覆盖 `H == Hg`，grouped-head 端到端 reduce 路径还需要
    在 public backward API 层验证。
-4. `dqkv_shared` 在当前顺序化版本中主要是遗留 staging，后续可以删除或复用以降低
-   shared memory。
+4. `dqkv_shared` 作为 Hopper pipeline handoff 的遗留 staging 已删除；后续还可以继续
+   按生命周期复用其它 `tmp_shared_*` 来降低 shared memory。
 5. wrapper docstring 仍写着 “Hopper fused backward kernel”，应在代码定稿时改成
    architecture-neutral 或 Ampere-compatible 描述。
 
@@ -341,4 +375,3 @@ Hopper 原实现：
 cd /root/FlashQLA
 FLASH_QLA_OP_BACKEND=ampere /root/miniconda3/bin/python -m pytest -q tests/op_accuracy/test_fused_gdr_bwd.py
 ```
-

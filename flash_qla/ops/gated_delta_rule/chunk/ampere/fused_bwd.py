@@ -65,6 +65,7 @@ def tilelang_fused_chunk_gdr_bwd(
         h_shape = (batch_size, num_chunks, H, DK, DV)
     h0_shape = (batch_size, H, DK, DV)
     ht_shape = (batch_size, H, DK, DV)
+    num_threads = 32 if chunk_size == 16 else 256
 
     @T.prim_func
     def tilelang_fused_chunk_gdr_bwd_kernel(
@@ -87,9 +88,9 @@ def tilelang_fused_chunk_gdr_bwd(
         dh0: T.Tensor(h0_shape, dtype=accum_dtype),
     ):
         # Ampere bring-up path: one CTA runs the whole chunk pipeline
-        # synchronously. 256 threads avoids the original 512-thread
-        # producer/consumer warp-group schedule.
-        with T.Kernel(batch_size * H, threads=256) as (bbh,):
+        # synchronously. chunk_size=16 uses one warp because some TileLang GEMM
+        # tiles lower to a 1x1 warp layout for the small time dimension.
+        with T.Kernel(batch_size * H, threads=num_threads) as (bbh,):
             bb, bh = bbh // H, bbh % H
             bhg = bh // (H // Hg)
 
@@ -122,7 +123,6 @@ def tilelang_fused_chunk_gdr_bwd(
             g_rev_exp_shared = T.alloc_shared((block_S), dtype=accum_dtype, scope="shared")
             b_shared = T.alloc_shared((block_S), dtype=accum_dtype, scope="shared")
 
-            dqkv_shared = T.alloc_shared((block_S, DK), dtype=qkva_dtype)
             dg_shared = T.alloc_shared((block_S), dtype=accum_dtype, scope="shared")
             db_shared = T.alloc_shared((block_S), dtype=accum_dtype, scope="shared")
 
@@ -164,7 +164,6 @@ def tilelang_fused_chunk_gdr_bwd(
                     v_shared: tilelang.layout.make_swizzled_layout(v_shared),
                     a_shared: tilelang.layout.make_swizzled_layout(a_shared),
                     h_shared: tilelang.layout.make_swizzled_layout(h_shared),
-                    dqkv_shared: tilelang.layout.make_swizzled_layout(dqkv_shared),
                     tmp_shared_1_1: tilelang.layout.make_swizzled_layout(tmp_shared_1_1),
                     tmp_shared_1_2: tilelang.layout.make_swizzled_layout(tmp_shared_1_2),
                     tmp_shared_1_3: tilelang.layout.make_swizzled_layout(tmp_shared_1_3),
@@ -292,7 +291,6 @@ def tilelang_fused_chunk_gdr_bwd(
                 T.sync_threads()
 
                 T.gemm_v1(tmp_shared_1_2, tmp_shared_2_1, dv_fragment, transpose_A=True, clear_accum=True)
-                T.copy(dv_fragment, dqkv_shared)  # dV for store
                 for j_s, j_v in T.Parallel(block_S, DV):
                     if left + j_s < seq_end_idx:
                         dv[batch_idx, left + j_s, bh, j_v] = dv_fragment[j_s, j_v]
@@ -377,7 +375,6 @@ def tilelang_fused_chunk_gdr_bwd(
                 dg_shared[block_S - 1] += dg_last_local_3[0]
 
                 T.gemm_v1(tmp_shared_1_1, tmp_shared_2_2, dq_fragment, clear_accum=False)
-                T.copy(dq_fragment, dqkv_shared)
 
                 T.gemm_v1(tmp_shared_2_2, tmp_shared_2_3, dh_fragment, transpose_A=True, clear_accum=False)
 
@@ -436,9 +433,9 @@ def tilelang_fused_chunk_gdr_bwd(
 
                 T.gemm_v1(tmp_shared_1_2, tmp_shared_2_2, dk_fragment, clear_accum=False)
 
-                # Store current chunk. The original kernel used dqkv_shared as a
-                # pipeline handoff; in the synchronous schedule each gradient can
-                # be stored immediately after it is finalized.
+                # Store current chunk. The original Hopper pipeline used a shared
+                # handoff buffer; this synchronous schedule stores finalized
+                # gradients directly from fragments.
                 for j_s, j_k in T.Parallel(block_S, DK):
                     if left + j_s < seq_end_idx:
                         dq[batch_idx, left + j_s, bh, j_k] = dq_fragment[j_s, j_k]
@@ -483,7 +480,7 @@ def fused_gdr_bwd(
         q: Query tensor saved from forward, shape `[B, T, Hg, K]`.
         k: Key tensor saved from forward, shape `[B, T, Hg, K]`.
         v: Value tensor saved from forward, shape `[B, T, H, V]`.
-        a: Solved KKT tensor from forward, shape `[B, T, H, 64]`.
+        a: Solved KKT tensor from forward, shape `[B, T, H, chunk_size]`.
         g: Chunk-local cumulative gate from forward, shape `[B, T, H]`.
         b: Beta tensor from forward, shape `[B, T, H]`.
         do: Output gradient with shape `[B, T, H, V]`.
@@ -491,7 +488,8 @@ def fused_gdr_bwd(
         h: Per-chunk hidden states with shape `[B, num_chunks, H, K, V]`.
         scale: Optional query/key scale. Defaults to `K ** -0.5`.
         cu_seqlens: Optional flattened-varlen offsets.
-        chunk_size: Number of tokens per chunk. Current kernels require 64.
+        chunk_size: Number of tokens per chunk. Ampere backend currently
+            supports 64 and 16 for isolated migration tests.
 
     Returns:
         Tuple `(dq, dk, dv, dg, db, dh0)`. Raw `dq` and `dk` are returned in
@@ -502,7 +500,7 @@ def fused_gdr_bwd(
     _, _, H, V = v.shape
     scale = scale or K ** (-0.5)
     assert K == V == 128
-    assert chunk_size == 64
+    assert chunk_size in (16, 64)
 
     if cu_seqlens is None:
         real_batch_size = batch_size
