@@ -13,31 +13,34 @@ from .cases import CHUNK_SIZE, STRONG_CASES, fwd_intermediates, make_inputs
 from .compare import assert_allclose_dict
 
 
+CHUNK_SIZES = [CHUNK_SIZE, 16]
 NO_GROUP_CASES = [case for case in STRONG_CASES if case.num_k_heads == case.num_v_heads]
 
 
 @pytest.mark.cuda
 @pytest.mark.parametrize("case", NO_GROUP_CASES, ids=lambda c: c.name)
-def test_fused_gdr_bwd(case):
+@pytest.mark.parametrize("chunk_size", CHUNK_SIZES, ids=lambda s: f"chunk{s}")
+def test_fused_gdr_bwd(case, chunk_size):
     inputs = make_inputs(case)
-    g, a_ref, a_qla, w, u = fwd_intermediates(inputs)
+    g, a_ref, a_qla, w, u = fwd_intermediates(inputs, chunk_size)
+    cu_seqlens = inputs["cu_seqlens"]
     h, vn, _ = torch_chunk_gdr_fwd(
         k=inputs["k"].to(g.dtype),
         w=w,
         u=u,
         g=g,
         initial_state=inputs["h0"],
-        cu_seqlens=inputs["cu_seqlens"],
-        chunk_size=CHUNK_SIZE,
+        cu_seqlens=cu_seqlens,
+        chunk_size=chunk_size,
     )
     dv0 = torch_chunk_dv_bwd(
         q=inputs["q"].to(g.dtype),
         k=inputs["k"].to(g.dtype),
         g=g,
         do=inputs["do"].to(g.dtype),
-        cu_seqlens=inputs["cu_seqlens"],
+        cu_seqlens=cu_seqlens,
         scale=inputs["scale"],
-        chunk_size=CHUNK_SIZE,
+        chunk_size=chunk_size,
     )
     dh, dh0_ref, dv1 = torch_chunk_gdr_bwd(
         q=inputs["q"].to(g.dtype),
@@ -48,9 +51,9 @@ def test_fused_gdr_bwd(case):
         dv=dv0,
         h0=inputs["h0"],
         dht=inputs["dht"],
-        cu_seqlens=inputs["cu_seqlens"],
+        cu_seqlens=cu_seqlens,
         scale=inputs["scale"],
-        chunk_size=CHUNK_SIZE,
+        chunk_size=chunk_size,
     )
     dq_ref, dk1, dw, dg1 = torch_chunk_dqkwg_bwd(
         q=inputs["q"].to(g.dtype),
@@ -62,9 +65,9 @@ def test_fused_gdr_bwd(case):
         dv=dv1,
         do=inputs["do"].to(g.dtype),
         dh=dh,
-        cu_seqlens=inputs["cu_seqlens"],
+        cu_seqlens=cu_seqlens,
         scale=inputs["scale"],
-        chunk_size=CHUNK_SIZE,
+        chunk_size=chunk_size,
     )
     dk_ref, dv_ref, db_ref, dg_ref = torch_chunk_wy_bwd(
         k=inputs["k"].to(g.dtype),
@@ -76,7 +79,7 @@ def test_fused_gdr_bwd(case):
         du=dv1,
         dk1=dk1,
         dg1=dg1,
-        cu_seqlens=inputs["cu_seqlens"],
+        cu_seqlens=cu_seqlens,
     )
     dq, dk, dv, dg, db, dh0 = fused_gdr_bwd(
         q=inputs["q"],
@@ -89,8 +92,8 @@ def test_fused_gdr_bwd(case):
         dht=inputs["dht"],
         h=h.to(inputs["q"].dtype),
         scale=inputs["scale"],
-        cu_seqlens=inputs["cu_seqlens"],
-        chunk_size=CHUNK_SIZE,
+        cu_seqlens=cu_seqlens,
+        chunk_size=chunk_size,
     )
     assert_allclose_dict(
         {"dq": dq, "dk": dk, "dv": dv, "dg": dg, "db": db, "dh0": dh0},
